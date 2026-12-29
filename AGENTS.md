@@ -2,7 +2,9 @@
 
 A music search bot. On Discord it joins the voice channel and plays the track. On Telegram it sends the track as a file.
 
-Stack: Python, discord.py, aiogram, yt-dlp, FFmpeg. There is no code yet. Do not switch the stack without the user's approval.
+Stack: Go, disgo with godave (libdave, needs CGO), go-telegram/bot, kkdai/youtube, FFmpeg. yt-dlp is only a fallback. There is no code yet. Do not switch the stack without the user's approval.
+
+The bot runs on a server, so low memory use is the top priority: stream audio instead of loading whole files and limit parallel downloads. YouTube rate-limits frequent requests: cache tracks, queue downloads and back off instead of retrying.
 
 ## Attribution
 
@@ -21,4 +23,4 @@ Stack: Python, discord.py, aiogram, yt-dlp, FFmpeg. There is no code yet. Do not
 ## Git
 
 - Work in a branch and merge into `main` through a pull request. Never force push.
-- Never commit tokens, `.env` files or downloaded music.
+- Never commit tokens, cookies, `.env` files or downloaded music.
