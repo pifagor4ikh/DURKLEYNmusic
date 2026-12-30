@@ -15,6 +15,7 @@ import (
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
@@ -26,6 +27,7 @@ type job struct {
 }
 
 type Bot struct {
+	admin         info.Admin
 	api           *tg.Bot
 	username      string
 	queue         chan job
@@ -39,8 +41,9 @@ type Bot struct {
 	next          int
 }
 
-func New(token string, sources *music.Sources) (*Bot, error) {
+func New(token string, sources *music.Sources, admin info.Admin) (*Bot, error) {
 	b := &Bot{
+		admin:    admin,
 		queue:    make(chan job, 12),
 		search:   search,
 		source:   openAudio,
@@ -129,6 +132,16 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 			return
 		}
 		switch cmd {
+		case "/about":
+			b.reply(ctx, j, info.About, nil)
+			return
+		case "/status":
+			if m.Chat.Type != "private" || m.Chat.ID != m.From.ID {
+				b.reply(ctx, j, "Статистика доступна администратору в личном чате с ботом.", nil)
+				return
+			}
+			b.reply(ctx, j, b.admin.Status(uint64(m.From.ID)), nil)
+			return
 		case "/start", "/help":
 			j.query = ""
 		case "/search":
@@ -140,7 +153,7 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		return
 	}
 	if j.query == "" || len([]rune(j.query)) > 200 {
-		b.reply(ctx, j, "Введите /search и название трека (до 200 символов). В личном чате можно просто написать название.", nil)
+		b.reply(ctx, j, "Введите /search и название трека (до 200 символов). В личном чате можно просто написать название.\n/about — репозиторий и авторы.\n/status — статистика для администратора.", nil)
 		return
 	}
 	if !b.limits.Allow(uint64(m.From.ID)) {

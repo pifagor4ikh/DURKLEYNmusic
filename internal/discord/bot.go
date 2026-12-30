@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,8 +20,8 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/thomas-vilte/dave-go/session"
 
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
-	"github.com/pifagor4ikh/DURKLEYNmusic/internal/player"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -30,7 +30,7 @@ const defaultBitrate = 64_000
 var commands = []discord.ApplicationCommandCreate{
 	discord.SlashCommandCreate{
 		Name:        "play",
-		Description: "Включить трек в твоём голосовом канале",
+		Description: "Включить трек или добавить его в очередь",
 		Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
 		Options: []discord.ApplicationCommandOption{
 			discord.ApplicationCommandOptionString{
@@ -45,34 +45,40 @@ var commands = []discord.ApplicationCommandCreate{
 		Description: "Остановить музыку и выйти из канала",
 		Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
 	},
+	discord.SlashCommandCreate{Name: "skip", Description: "Пропустить текущий трек", Contexts: []discord.InteractionContextType{discord.InteractionContextTypeGuild}},
+	discord.SlashCommandCreate{Name: "queue", Description: "Показать очередь сервера", Contexts: []discord.InteractionContextType{discord.InteractionContextTypeGuild}},
+	discord.SlashCommandCreate{Name: "about", Description: "Репозиторий и авторы бота"},
+	discord.SlashCommandCreate{Name: "status", Description: "Статистика процесса для администратора бота"},
+}
+
+type library interface {
+	Track(context.Context, string, int) (*music.Track, error)
 }
 
 type Bot struct {
+	admin   info.Admin
+	closed  bool
+	workers sync.WaitGroup
 	client  *bot.Client
-	library *music.Library
+	library library
 	limits  music.UserLimits
 
 	mu     sync.Mutex
 	guilds map[snowflake.ID]*guild
 }
 
-// guild хранит, что играет на сервере. mu держим на время входа и выхода из канала.
-type guild struct {
-	pending    context.CancelFunc
-	generation uint64
-	mu         sync.Mutex
-	stream     *player.Stream
-}
-
-func New(token string, library *music.Library) (*Bot, error) {
-	b := &Bot{library: library, guilds: map[snowflake.ID]*guild{}}
+func New(token string, library *music.Library, admin info.Admin) (*Bot, error) {
+	b := &Bot{admin: admin, library: library, guilds: map[snowflake.ID]*guild{}}
 	client, err := disgo.New(token,
 		bot.WithGatewayConfigOpts(gateway.WithIntents(gateway.IntentGuilds, gateway.IntentGuildVoiceStates)),
-		// Кэшируем только нужное: кто в каком канале и битрейт каналов.
-		bot.WithCacheConfigOpts(cache.WithCaches(cache.FlagVoiceStates, cache.FlagChannels)),
+		// Для подсчёта слушателей достаточно сохранить участников-ботов.
+		bot.WithCacheConfigOpts(
+			cache.WithCaches(cache.FlagVoiceStates, cache.FlagChannels, cache.FlagMembers),
+			cache.WithMemberCachePolicy(func(m discord.Member) bool { return m.User.Bot }),
+		),
 		bot.WithVoiceManagerConfigOpts(voice.WithDaveSessionCreateFunc(session.CreateFunc())),
 		bot.WithEventListenerFunc(b.onCommand),
-		bot.WithEventListenerFunc(b.onVoiceLeave),
+		bot.WithEventListenerFunc(b.onVoiceUpdate),
 	)
 	if err != nil {
 		return nil, err
@@ -97,114 +103,41 @@ func (b *Bot) InviteURL() string {
 }
 
 func (b *Bot) Close(ctx context.Context) {
+	b.mu.Lock()
+	b.closed = true
+	for _, g := range b.guilds {
+		g.clear()
+	}
+	b.mu.Unlock()
+	b.workers.Wait()
 	b.client.Close(ctx)
 }
 
 func (b *Bot) onCommand(e *events.ApplicationCommandInteractionCreate) {
-	if e.GuildID() == nil {
-		return
-	}
-	if err := e.DeferCreateMessage(false); err != nil {
+	data := e.SlashCommandInteractionData()
+	name := data.CommandName()
+	if err := e.DeferCreateMessage(name == "status"); err != nil {
 		slog.Error("ответ на команду", "err", err)
 		return
 	}
-	// В отдельной горутине: пока обработчик занят, события голоса не приходят.
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-
-		reply := func(text string) {
-			_, err := b.client.Rest.UpdateInteractionResponse(e.ApplicationID(), e.Token(),
-				discord.NewMessageUpdate().WithContent(text).WithAllowedMentions(&discord.AllowedMentions{}))
-			if err != nil {
-				slog.Error("ответ на команду", "err", err)
+		text := "Эта команда доступна на сервере."
+		switch name {
+		case "status":
+			text = b.admin.Status(uint64(e.User().ID))
+		case "about":
+			text = info.About
+		default:
+			if id := e.GuildID(); id != nil {
+				text = b.control(*id, e.User().ID, name, strings.TrimSpace(data.String("link")))
 			}
 		}
-
-		var text string
-		switch data := e.SlashCommandInteractionData(); data.CommandName() {
-		case "play":
-			text = b.play(ctx, *e.GuildID(), e.User().ID, data.String("link"), func() {
-				reply("Трек оборвался. Попробуй включить ещё раз.")
-			})
-		case "stop":
-			text = b.stop(ctx, *e.GuildID())
-		}
-		reply(text)
-	}()
-}
-
-// onVoiceLeave пишет в журнал любой выход бота: по команде, в конце трека или если его выгнали.
-func (b *Bot) onVoiceLeave(e *events.GuildVoiceLeave) {
-	if e.VoiceState.UserID == b.client.ApplicationID {
-		slog.Info("вышел из канала", "guild", e.VoiceState.GuildID)
-	}
-}
-
-// play включает трек и возвращает ответ. fail вызывается, если трек потом оборвался.
-func (b *Bot) play(ctx context.Context, guildID, userID snowflake.ID, link string, fail func()) string {
-	state, ok := b.client.Caches.VoiceState(guildID, userID)
-	if !ok || state.ChannelID == nil {
-		return "Сначала зайди в голосовой канал."
-	}
-	if !b.limits.Allow(uint64(userID)) {
-		return music.UserLimitMessage
-	}
-	channelID := *state.ChannelID
-
-	bitrate := defaultBitrate
-	if ch, ok := b.client.Caches.GuildAudioChannel(channelID); ok {
-		bitrate = ch.Bitrate()
-	}
-
-	g := b.guild(guildID)
-	g.mu.Lock()
-	if g.pending != nil {
-		g.pending()
-	}
-	g.generation++
-	request := g.generation
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	g.pending = cancel
-	g.mu.Unlock()
-
-	track, err := b.library.Track(ctx, link, bitrate)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if request != g.generation {
-		if track != nil {
-			track.Close()
-		}
-		return "Загрузка отменена."
-	}
-	g.pending = nil
-	if err != nil {
-		return explain(err)
-	}
-	state, ok = b.client.Caches.VoiceState(guildID, userID)
-	if !ok || state.ChannelID == nil || *state.ChannelID != channelID {
-		track.Close()
-		return "Загрузка отменена. Ты вышел из канала."
-	}
-	conn, err := b.join(ctx, guildID, channelID)
-	if err != nil {
-		track.Close()
-		slog.Error("вход в канал", "guild", guildID, "err", err)
-		return "Не получилось зайти в канал. Проверь, что у бота есть права «Подключаться» и «Говорить»."
-	}
-
-	var stream *player.Stream
-	stream = player.New(func(context.Context) io.Reader { return track }, func(err error) {
+		_, err := b.client.Rest.UpdateInteractionResponse(e.ApplicationID(), e.Token(),
+			discord.NewMessageUpdate().WithContent(text).WithAllowedMentions(&discord.AllowedMentions{}))
 		if err != nil {
-			fail()
+			slog.Error("ответ на команду", "err", err)
 		}
-		b.finished(guildID, stream, err)
-	})
-	g.stream = stream
-	conn.SetOpusFrameProvider(stream) // прежний трек закроется сам
-	slog.Info("включил трек", "guild", guildID, "длина", track.Duration)
-	return fmt.Sprintf("Играет: **%s** (%s)", track.Title, length(track.Duration))
+	}()
 }
 
 // join возвращает соединение с нужным каналом. Если бот сидит в другом, переходит.
@@ -220,60 +153,16 @@ func (b *Bot) join(ctx context.Context, guildID, channelID snowflake.ID) (voice.
 	if err := conn.Open(openCtx, channelID, false, true); err != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		b.leave(closeCtx, guildID, b.guild(guildID))
+		b.leave(closeCtx, guildID)
 		return nil, err
 	}
 	return conn, nil
 }
 
-// finished выходит из канала, если за это время не включили другой трек.
-func (b *Bot) finished(guildID snowflake.ID, stream *player.Stream, err error) {
-	if err != nil {
-		slog.Error("трек оборвался", "guild", guildID, "err", err)
-	} else {
-		slog.Info("трек доиграл", "guild", guildID)
-	}
-	time.Sleep(time.Second) // даём последним кадрам дойти
-
-	g := b.guild(guildID)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.stream != stream {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	b.leave(ctx, guildID, g)
-}
-
-func (b *Bot) stop(ctx context.Context, guildID snowflake.ID) string {
-	g := b.guild(guildID)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	pending := g.pending != nil
-	if pending {
-		g.pending()
-		g.pending = nil
-		g.generation++
-	}
-	if !b.leave(ctx, guildID, g) {
-		if pending {
-			return "Загрузка отменена."
-		}
-		return "Сейчас ничего не играет."
-	}
-	slog.Info("остановлен командой", "guild", guildID)
-	return "Остановил."
-}
-
-func (b *Bot) leave(ctx context.Context, guildID snowflake.ID, g *guild) bool {
-	if g.stream != nil {
-		g.stream.Close()
-		g.stream = nil
-	}
+func (b *Bot) leave(ctx context.Context, guildID snowflake.ID) {
 	conn := b.client.VoiceManager.GetConn(guildID)
 	if conn == nil {
-		return false
+		return
 	}
 	conn.Close(ctx)
 
@@ -285,18 +174,6 @@ func (b *Bot) leave(ctx context.Context, guildID snowflake.ID, g *guild) bool {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	return true
-}
-
-func (b *Bot) guild(id snowflake.ID) *guild {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	g, ok := b.guilds[id]
-	if !ok {
-		g = &guild{}
-		b.guilds[id] = g
-	}
-	return g
 }
 
 func explain(err error) string {
