@@ -158,7 +158,9 @@ tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name) &&
 
 По умолчанию бот работает без аккаунта YouTube. Если задан `YOUTUBE_COOKIES` и SoundCloud не помог, после паузы возможна одна попытка с cookies. Используйте отдельный аккаунт из-за риска блокировки. Храните файл вне репозитория, доступ дайте только пользователю бота. Подключите файл к контейнеру только для чтения. UID пользователя бота — 10001.
 
-## Лицензия и благодарности
+## Авторы и лицензия
+
+Авторы бота: [pifagor4ikh](https://github.com/pifagor4ikh) и [endercodezz](https://github.com/endercodezz).
 
 Схема выпуска версий основана на [Camarades](https://github.com/endercodezz/camarades) автора endercodezz.
 
