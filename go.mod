@@ -5,6 +5,7 @@ go 1.26.3
 require (
 	github.com/disgoorg/disgo v0.21.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
+	github.com/go-telegram/bot v1.33.0
 	github.com/kkdai/youtube/v2 v2.12.0
 	github.com/thomas-vilte/dave-go v0.6.2
 )

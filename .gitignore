@@ -1,4 +1,5 @@
 .env
 cookies.txt
 .tmp/
+data/telegram/
 .cache/

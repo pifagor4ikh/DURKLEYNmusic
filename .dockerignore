@@ -13,4 +13,5 @@
 .dockerignore
 Dockerfile
 *.md
+data/telegram/
 .cache/
