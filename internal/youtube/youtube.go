@@ -44,6 +44,8 @@ type Client struct {
 	mu   sync.Mutex // запросы к YouTube идут по одному
 	yt   *yt.Client
 	http *http.Client
+	used time.Time   // конец последнего запроса
+	idle *time.Timer // сброс yt в простое
 }
 
 func New() *Client {
@@ -58,8 +60,7 @@ func (c *Client) Track(ctx context.Context, link string, bitrate int) (*Track, e
 		return nil, err
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.use()()
 
 	video, err := c.yt.GetVideoContext(ctx, id)
 	if err != nil {
@@ -74,8 +75,7 @@ func (c *Client) Track(ctx context.Context, link string, bitrate int) (*Track, e
 
 // UseM4A выбирает запасную дорожку из уже полученного списка форматов.
 func (t *Track) UseM4A(ctx context.Context) error {
-	t.client.mu.Lock()
-	defer t.client.mu.Unlock()
+	defer t.client.use()()
 	if t.video == nil {
 		return ErrNoAudio
 	}
@@ -98,8 +98,7 @@ func (t *Track) selectFormat(ctx context.Context, format *yt.Format) error {
 // перестаёт отдавать звук по старой, помогает только новая сессия.
 func (t *Track) refresh(ctx context.Context) (string, error) {
 	c := t.client
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.use()()
 
 	c.yt = &yt.Client{HTTPClient: c.http}
 	video, err := c.yt.GetVideoContext(ctx, t.id)

@@ -45,7 +45,7 @@
 - [x] [Ежедневное обновление Docker из GitHub Releases и откат](README.md#автообновление-docker).
 - [x] [Сборка и тесты в GitHub Actions](.github/workflows/ci.yml).
 - [ ] Указывать нескольких администраторов через запятую в `DISCORD_ADMIN_ID` и `TELEGRAM_ADMIN_ID`.
-- [ ] Освобождать память клиента YouTube через 5 минут простоя.
+- [x] Освобождать память клиента YouTube через 5 минут простоя.
 
 ## 7. Общий код Discord и Telegram
 

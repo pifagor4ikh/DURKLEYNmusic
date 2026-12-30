@@ -45,8 +45,7 @@ func VideoID(link string) (string, bool) {
 
 // Playlist сохраняет только порядок и идентификаторы. Звук читается по одному треку.
 func (c *Client) Playlist(ctx context.Context, id string) ([]string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.use()()
 	p, err := c.yt.GetPlaylistContext(ctx, id)
 	if err != nil {
 		return nil, wrap(err)
