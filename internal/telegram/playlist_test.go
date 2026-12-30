@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,8 +20,14 @@ import (
 )
 
 func TestPlaylistFiles(t *testing.T) {
+	t.Run("ссылка", func(t *testing.T) { checkPlaylistFiles(t, false) })
+	t.Run("название", func(t *testing.T) { checkPlaylistFiles(t, true) })
+}
+
+func checkPlaylistFiles(t *testing.T, byName bool) {
 	t.Chdir(t.TempDir())
-	const list = "OLAK5uy0123456789"
+	const list = "OLAK5uy_0123456789"
+	buttons := make(chan string, 1)
 	const first = "abcdefghijk"
 	const last = "12345678901"
 	calls := make(chan string, 8)
@@ -35,7 +42,11 @@ func TestPlaylistFiles(t *testing.T) {
 		}
 		switch filepath.Base(r.URL.Path) {
 		case "sendMessage":
-			calls <- r.FormValue("text")
+			if keyboard := r.FormValue("reply_markup"); keyboard != "" {
+				buttons <- keyboard
+			} else {
+				calls <- r.FormValue("text")
+			}
 			fmt.Fprint(w, `{"ok":true,"result":{}}`)
 		case "sendAudio":
 			id := r.FormValue("audio")
@@ -82,7 +93,41 @@ func TestPlaylistFiles(t *testing.T) {
 	}
 	m := &models.Message{Text: "/search https://music.youtube.com/playlist?list=" + list, Chat: models.Chat{ID: -77, Type: "supergroup"}, MessageThreadID: 42, IsTopicMessage: true, From: &models.User{ID: 11}}
 	ctx := t.Context()
+	if byName {
+		m.Text = "/album Группа Пластинка"
+		b.albumSearch = func(_ context.Context, _ *youtube.Client, q string) ([]youtube.Album, error) {
+			if q != "Группа Пластинка" {
+				t.Fatal(q)
+			}
+			return []youtube.Album{{ID: list, Title: "Пластинка", Details: "Группа • 2020"}}, nil
+		}
+	}
 	b.handle(ctx, api, &models.Update{Message: m})
+	if byName {
+		if len(b.queue) != 1 {
+			t.Fatal("нет запроса альбома")
+		}
+		if err := b.execute(ctx, <-b.queue); err != nil {
+			t.Fatal(err)
+		}
+		if len(buttons) != 1 {
+			t.Fatal("нет кнопок")
+		}
+		if err := json.Unmarshal([]byte(<-buttons), &m.ReplyMarkup); err != nil {
+			t.Fatal(err)
+		}
+		button := m.ReplyMarkup.InlineKeyboard[0][0]
+		if button.Text != "Пластинка · Группа • 2020" || button.CallbackData != "album:"+list {
+			t.Fatal(button)
+		}
+		q := &models.CallbackQuery{Data: "album:OLAK5uy_1234567890", From: *m.From, Message: models.MaybeInaccessibleMessage{Message: m}}
+		b.selectButton(q)
+		if len(b.albums) != 0 {
+			t.Fatal("принят посторонний альбом")
+		}
+		q.Data = button.CallbackData
+		b.selectButton(q)
+	}
 	if len(b.albums) != 1 || len(b.queue) != 0 {
 		t.Fatal("плейлист попал в обычный поиск")
 	}

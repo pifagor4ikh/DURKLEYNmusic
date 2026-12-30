@@ -24,6 +24,7 @@ import (
 )
 
 type job struct {
+	findAlbum bool
 	delivery  *delivery
 	chat      int64
 	thread    int
@@ -40,6 +41,7 @@ type Bot struct {
 	username      string
 	queue         chan job
 	albums        chan job
+	albumSearch   func(context.Context, *youtube.Client, string) ([]youtube.Album, error)
 	playlist      func(context.Context, *youtube.Client, string) ([]string, error)
 	search        func(context.Context, *youtube.Client, string) ([]result, error)
 	source        func(context.Context, *youtube.Client, string) (audio, error)
@@ -65,6 +67,9 @@ func New(token string, sources *music.Sources, admin info.Admin) (*Bot, error) {
 		albums:   make(chan job, 12),
 		playlist: func(ctx context.Context, c *youtube.Client, id string) ([]string, error) { return c.Playlist(ctx, id) },
 		search:   search,
+		albumSearch: func(ctx context.Context, c *youtube.Client, q string) ([]youtube.Album, error) {
+			return c.Albums(ctx, q)
+		},
 		source:   openAudio,
 		sources:  sources,
 		scSearch: music.SearchSoundCloud,
@@ -126,27 +131,9 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if q := u.CallbackQuery; q != nil {
-		m := q.Message.Message
-		answer := "Кнопка недоступна."
-		id, ok := strings.CutPrefix(q.Data, "track:")
-		if ok && (videoID.MatchString(id) || scID.MatchString(id)) && m != nil {
-			if title := buttonTitle(m, q.Data); title != "" {
-				menu := menuID{m.Chat.ID, m.ID}
-				if slices.Contains(b.used[:], menu) {
-					answer = "Трек уже выбран."
-				} else if !b.limits.Allow(uint64(q.From.ID)) {
-					answer = music.UserLimitMessage
-				} else {
-					answer = enqueue(b.queue, job{chat: m.Chat.ID, thread: topic(m), id: id, query: title})
-					if answer == "" {
-						answer = "Отправлю трек."
-						// Нажатия, сделанные до удаления меню, могут прийти позже.
-						b.used[b.nextUsed] = menu
-						b.nextUsed = (b.nextUsed + 1) % len(b.used)
-						defer removeMenu(ctx, api, menu)
-					}
-				}
-			}
+		answer, menu := b.selectButton(q)
+		if menu != nil {
+			defer removeMenu(ctx, api, *menu)
 		}
 		_, _ = api.AnswerCallbackQuery(ctx, &tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: answer})
 		return
@@ -180,12 +167,17 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 			b.message(ctx, j, params)
 			return
 		}
-		if command.Name != commands.Search {
+		j.findAlbum = command.Name == commands.Album
+		if !j.findAlbum && command.Name != commands.Search {
 			return
 		}
 		j.query = strings.TrimSpace(arg)
 	} else if m.Chat.Type != "private" {
 		return
+	}
+	if prefix, name, ok := strings.Cut(j.query, " "); !j.findAlbum && ok && strings.EqualFold(prefix, "альбом") {
+		j.findAlbum = true
+		j.query = strings.TrimSpace(name)
 	}
 	queue := b.queue
 	if id, ok := youtube.PlaylistID(j.query); ok {
@@ -224,6 +216,52 @@ func removeMenu(ctx context.Context, api *tg.Bot, menu menuID) {
 	}
 }
 
+func (b *Bot) selectButton(q *models.CallbackQuery) (string, *menuID) {
+	const invalid = "Кнопка недоступна."
+	m := q.Message.Message
+	if m == nil {
+		return invalid, nil
+	}
+	label := buttonLabel(m, q.Data)
+	if label == "" {
+		return invalid, nil
+	}
+	j := job{chat: m.Chat.ID, thread: topic(m)}
+	queue, answer := b.queue, "Отправлю трек."
+	kind, id, _ := strings.Cut(q.Data, ":")
+	switch {
+	case kind == "track" && (videoID.MatchString(id) || scID.MatchString(id)):
+		j.id = id
+		_, j.query, _ = strings.Cut(label, " · ")
+		if j.query == "" {
+			return invalid, nil
+		}
+	case kind == "album" && youtube.ValidAlbumID(id):
+		queue, j.list, answer = b.albums, id, "Отправлю треки по порядку."
+	case q.Data == "findAlbum":
+		_, query, ok := strings.Cut(m.Text, "\n")
+		if !ok || query == "" || len([]rune(query)) > 200 {
+			return invalid, nil
+		}
+		j.query, j.findAlbum, answer = query, true, "Ищу альбом."
+	default:
+		return invalid, nil
+	}
+	menu := menuID{m.Chat.ID, m.ID}
+	if slices.Contains(b.used[:], menu) {
+		return "Вы уже сделали выбор.", nil
+	}
+	if !b.limits.Allow(uint64(q.From.ID)) {
+		return music.UserLimitMessage, nil
+	}
+	if msg := enqueue(queue, j); msg != "" {
+		return msg, nil
+	}
+	b.used[b.nextUsed] = menu
+	b.nextUsed = (b.nextUsed + 1) % len(b.used)
+	return answer, &menu
+}
+
 func enqueue(queue chan job, j job) string {
 	if !release.Begin() {
 		return release.Updating
@@ -241,15 +279,14 @@ const busy = "Очередь заполнена. Попробуйте позже
 
 var scID = regexp.MustCompile("^sc_[0-9a-f]{32}$")
 
-func buttonTitle(m *models.Message, data string) string {
+func buttonLabel(m *models.Message, data string) string {
 	if m.ReplyMarkup == nil {
 		return ""
 	}
 	for _, row := range m.ReplyMarkup.InlineKeyboard {
 		for _, button := range row {
 			if button.CallbackData == data {
-				_, title, _ := strings.Cut(button.Text, " · ")
-				return title
+				return button.Text
 			}
 		}
 	}
@@ -326,6 +363,8 @@ func (b *Bot) process(parent context.Context, j job) *retry {
 		msg = telegramLimited
 	case errors.Is(err, music.ErrBusy):
 		msg = "Сейчас загружаются другие треки. Повторите поиск позже."
+	case j.findAlbum && youtube.IsLimited(err):
+		msg = "YouTube ограничил запросы. Повторите поиск альбома через минуту."
 	case youtube.IsLimited(err):
 		msg = "YouTube ограничил запросы. В SoundCloud не удалось найти или загрузить трек."
 	case errors.Is(err, errExpired):
@@ -348,6 +387,9 @@ func (b *Bot) execute(ctx context.Context, j job) error {
 	if j.id != "" {
 		return b.send(ctx, j)
 	}
+	if j.findAlbum {
+		return b.findAlbums(ctx, j)
+	}
 	title := "Выберите трек"
 	var results []result
 	err := b.sources.Do(ctx, searchTimeout, func(ctx context.Context, c *youtube.Client) error {
@@ -367,6 +409,30 @@ func (b *Bot) execute(ctx context.Context, j job) error {
 }
 
 const soundCloudMenu = "YouTube ограничил запросы. Нашёл в SoundCloud"
+
+func (b *Bot) findAlbums(ctx context.Context, j job) error {
+	var albums []youtube.Album
+	err := b.sources.Do(ctx, searchTimeout, func(ctx context.Context, c *youtube.Client) error {
+		var err error
+		albums, err = b.albumSearch(ctx, c, j.query)
+		return err
+	}, func(context.Context) error { return youtube.ErrLimited })
+	if err != nil {
+		return err
+	}
+	if len(albums) == 0 {
+		return b.sendMenu(ctx, j, &tg.SendMessageParams{Text: "Альбомы не найдены. Уточните название или добавьте исполнителя."})
+	}
+	keyboard := &models.InlineKeyboardMarkup{}
+	for _, a := range albums {
+		title := a.Title
+		if a.Details != "" {
+			title += " · " + a.Details
+		}
+		keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, []models.InlineKeyboardButton{{Text: title, CallbackData: "album:" + a.ID}})
+	}
+	return b.sendMenu(ctx, j, &tg.SendMessageParams{Text: "Выберите альбом. Отправлю каждый трек отдельным файлом.", ReplyMarkup: keyboard})
+}
 
 func soundID(v music.Candidate) string {
 	sum := sha256.Sum256([]byte(v.URL))
@@ -390,12 +456,16 @@ func (b *Bot) offer(ctx context.Context, j job) ([]result, error) {
 
 func (b *Bot) buttons(ctx context.Context, j job, message string, results []result) error {
 	if len(results) == 0 {
-		return b.sendMenu(ctx, j, &tg.SendMessageParams{Text: "Треки не найдены. Уточните название."})
+		message = "Треки не найдены."
 	}
 	keyboard := &models.InlineKeyboardMarkup{}
 	for _, r := range results {
 		button := models.InlineKeyboardButton{Text: r.Duration + " · " + r.Title, CallbackData: "track:" + r.ID}
 		keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, []models.InlineKeyboardButton{button})
+	}
+	if message != soundCloudMenu {
+		message += "\n" + j.query
+		keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, []models.InlineKeyboardButton{{Text: "Искать альбом", CallbackData: "findAlbum"}})
 	}
 	return b.sendMenu(ctx, j, &tg.SendMessageParams{Text: message, ReplyMarkup: keyboard})
 }
