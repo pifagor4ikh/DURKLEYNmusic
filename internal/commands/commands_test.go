@@ -17,6 +17,9 @@ func TestSharedCommands(t *testing.T) {
 		if !ok {
 			t.Fatal("нет ответа /about")
 		}
+		if !strings.Contains(text, "© 2026–2027 DURKLEYNmusic") {
+			t.Fatal("в /about нет годов проекта")
+		}
 		for _, link := range []string{repository, "https://github.com/endercodezz", "https://github.com/pifagor4ikh", repository + "/blob/main/LICENSE"} {
 			fragment := "](<" + link + ">)"
 			if p == Telegram {
@@ -46,10 +49,19 @@ func TestPlatformCommands(t *testing.T) {
 	if _, ok := Lookup(Discord, Search); ok {
 		t.Fatal("команда Telegram в Discord")
 	}
-	help := TelegramHelp()
-	for _, cmd := range List(Telegram) {
-		if cmd.Name != Start && cmd.Name != Help && !strings.Contains(help, "/"+cmd.Name+" — "+cmd.Description) {
+	for _, p := range []Platform{Discord, Telegram} {
+		c, ok := Lookup(p, Help)
+		if !ok || c.Private {
+			t.Fatal("нет общедоступной справки")
+		}
+		help, handled := c.Reply(p, 0, 1)
+		if !handled || strings.Contains(help, "/search") != (p == Telegram) || strings.Contains(help, "/play") != (p == Discord) {
 			t.Fatal(help)
+		}
+		for _, cmd := range List(p) {
+			if cmd.Name != Start && cmd.Name != Help && (!strings.Contains(help, "/"+cmd.Name) || !strings.Contains(help, cmd.Description)) {
+				t.Fatal(help)
+			}
 		}
 	}
 }
