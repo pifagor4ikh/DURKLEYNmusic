@@ -11,6 +11,7 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/commands"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/player"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
@@ -83,7 +84,7 @@ func (b *Bot) control(id, user snowflake.ID, cmd, query string) string {
 	state, ok := b.client.Caches.VoiceState(id, user)
 	b.mu.Lock()
 	g := b.guilds[id]
-	if cmd == "queue" {
+	if cmd == commands.Queue {
 		text := g.list()
 		b.mu.Unlock()
 		return text
@@ -92,7 +93,7 @@ func (b *Bot) control(id, user snowflake.ID, cmd, query string) string {
 		b.mu.Unlock()
 		return "Сначала зайди в голосовой канал."
 	}
-	if cmd == "play" && !b.limits.Allow(uint64(user)) {
+	if cmd == commands.Play && !b.limits.Allow(uint64(user)) {
 		b.mu.Unlock()
 		return music.UserLimitMessage
 	}
@@ -114,17 +115,17 @@ func (b *Bot) command(id, channel snowflake.ID, cmd, query string) (string, <-ch
 		return "На сервере уже занят другой голосовой канал.", nil
 	}
 	switch cmd {
-	case "stop", "skip":
+	case commands.Stop, commands.Skip:
 		if g == nil || len(g.items) == 0 {
 			return "Сейчас ничего не играет.", nil
 		}
-		if cmd == "skip" {
+		if cmd == commands.Skip {
 			g.skip()
 			return "Пропустил трек.", nil
 		}
 		g.clear()
 		return "Остановил музыку и очистил очередь.", nil
-	case "play":
+	case commands.Play:
 	default:
 		return "Неизвестная команда.", nil
 	}

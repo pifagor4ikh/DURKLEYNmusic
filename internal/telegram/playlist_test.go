@@ -1,0 +1,146 @@
+package telegram
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tg "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
+)
+
+func TestPlaylistFiles(t *testing.T) {
+	const list = "OLAK5uy0123456789"
+	const first = "abcdefghijk"
+	const last = "12345678901"
+	calls := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 16); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		if r.FormValue("chat_id") != "-77" || r.FormValue("message_thread_id") != "42" {
+			t.Error("потерян чат или тема")
+		}
+		switch filepath.Base(r.URL.Path) {
+		case "sendMessage":
+			calls <- r.FormValue("text")
+			fmt.Fprint(w, `{"ok":true,"result":{}}`)
+		case "sendAudio":
+			id := r.FormValue("audio")
+			if id == "" {
+				file, h, err := r.FormFile("audio")
+				if err != nil {
+					t.Error(err)
+					w.WriteHeader(400)
+					return
+				}
+				defer file.Close()
+				data, err := io.ReadAll(file)
+				id = string(data)
+				if err != nil || h.Filename != id+".m4a" || r.FormValue("title") != id {
+					t.Error("неверное содержимое файла")
+				}
+			}
+			calls <- id
+			fmt.Fprintf(w, `{"ok":true,"result":{"audio":{"file_id":"saved-%s"}}}`, id)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	api, err := tg.New("123:test", tg.WithServerURL(srv.URL), tg.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{api: api, dir: t.TempDir(), endpoint: srv.URL, sources: music.NewSources(""), albums: make(chan job, 1), queue: make(chan job, 1)}
+	b.playlist = func(_ context.Context, _ *youtube.Client, id string) ([]string, error) {
+		if id != list {
+			t.Fatal(id)
+		}
+		return []string{first, "large000000", "unavailable", last, first}, nil
+	}
+	b.source = func(_ context.Context, _ *youtube.Client, id string) (audio, error) {
+		switch id {
+		case "large000000":
+			return audio{size: 51 << 20}, nil
+		case "unavailable":
+			return audio{}, youtube.ErrNoAudio
+		}
+		return audio{id, "Группа", 90, int64(len(id)), strings.NewReader(id)}, nil
+	}
+	m := &models.Message{Text: "/search https://music.youtube.com/playlist?list=" + list, Chat: models.Chat{ID: -77, Type: "supergroup"}, MessageThreadID: 42, From: &models.User{ID: 11}}
+	ctx := t.Context()
+	b.handle(ctx, api, &models.Update{Message: m})
+	if len(b.albums) != 1 || len(b.queue) != 0 {
+		t.Fatal("плейлист попал в обычный поиск")
+	}
+	a := b.openAlbum(ctx, <-b.albums)
+	if a == nil {
+		t.Fatal("не открыт плейлист")
+	}
+	for range 5 {
+		a.step(ctx, b)
+	}
+	a.finish(ctx, b)
+	if len(a.ids) != 0 || a.sent != 3 || a.skipped != 1 || a.large != 1 || len(calls) != 5 {
+		t.Fatal(a, len(calls))
+	}
+	for _, want := range []string{"плейлисте", first, last, "saved-" + first, "Отправлено — 3"} {
+		if got := <-calls; !strings.Contains(got, want) {
+			t.Fatalf("получено %q, ожидалось %q", got, want)
+		}
+	}
+}
+
+func TestPlaylistBackoff(t *testing.T) {
+	b := &Bot{dir: t.TempDir(), sources: music.NewSources("")}
+	pause(t, b.sources)
+	a := &album{job: job{chat: 1, list: "PL012345678910"}, ids: []string{"abcdefghijk", "12345678901"}}
+	if delay := a.step(t.Context(), b); delay < time.Minute || len(a.ids) != 2 || a.sent != 0 {
+		t.Fatal(delay, a)
+	}
+	a.step(t.Context(), b)
+	if len(a.ids) != 0 || a.skipped != 2 {
+		t.Fatal(a)
+	}
+}
+
+func TestAlbumTelegramPause(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"ok":false,"error_code":429,"parameters":{"retry_after":17}}`)
+	}))
+	defer srv.Close()
+	b := &Bot{dir: t.TempDir(), sources: music.NewSources(""), endpoint: srv.URL}
+	api, err := tg.New("123:test", tg.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.api = api
+	b.source = func(context.Context, *youtube.Client, string) (audio, error) {
+		return audio{size: 1, data: strings.NewReader("x")}, nil
+	}
+	a := &album{job: job{chat: 1, list: "PL012345678910"}, ids: []string{"abcdefghijk"}}
+	if delay := a.step(t.Context(), b); delay != 17*time.Second || len(a.ids) != 1 {
+		t.Fatal(delay, a)
+	}
+}
+
+func TestPrivatePlaylist(t *testing.T) {
+	b := &Bot{albums: make(chan job, 1), queue: make(chan job, 1)}
+	m := &models.Message{Text: "https://youtube.com/watch?v=abcdefghijk&list=PL123456789012&si=" + strings.Repeat("a", 220), Chat: models.Chat{ID: 5, Type: "private"}, From: &models.User{ID: 5}}
+	b.handle(t.Context(), nil, &models.Update{Message: m})
+	if len(b.albums) != 1 || (<-b.albums).list != "PL123456789012" {
+		t.Fatal("ссылка в личном чате не распознана")
+	}
+}

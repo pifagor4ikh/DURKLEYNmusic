@@ -15,6 +15,7 @@ import (
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/commands"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
@@ -24,6 +25,7 @@ type job struct {
 	chat      int64
 	thread    int
 	query, id string
+	list      string
 }
 
 type Bot struct {
@@ -31,6 +33,8 @@ type Bot struct {
 	api           *tg.Bot
 	username      string
 	queue         chan job
+	albums        chan job
+	playlist      func(context.Context, *youtube.Client, string) ([]string, error)
 	search        func(context.Context, *youtube.Client, string) ([]result, error)
 	source        func(context.Context, *youtube.Client, string) (audio, error)
 	endpoint, dir string
@@ -45,6 +49,8 @@ func New(token string, sources *music.Sources, admin info.Admin) (*Bot, error) {
 	b := &Bot{
 		admin:    admin,
 		queue:    make(chan job, 12),
+		albums:   make(chan job, 12),
+		playlist: func(ctx context.Context, c *youtube.Client, id string) ([]string, error) { return c.Playlist(ctx, id) },
 		search:   search,
 		source:   openAudio,
 		sources:  sources,
@@ -82,14 +88,7 @@ func (b *Bot) Start(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case j := <-b.queue:
-				b.process(ctx, j)
-			}
-		}
+		b.work(ctx)
 	}()
 	b.api.Start(ctx)
 	cancel()
@@ -131,20 +130,28 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		if addressed && !strings.EqualFold(name, b.username) {
 			return
 		}
-		switch cmd {
-		case "/about":
-			b.reply(ctx, j, info.About, nil)
+
+		command, ok := commands.Lookup(commands.Telegram, strings.TrimPrefix(cmd, "/"))
+		if !ok {
 			return
-		case "/status":
-			if m.Chat.Type != "private" || m.Chat.ID != m.From.ID {
-				b.reply(ctx, j, "Статистика доступна администратору в личном чате с ботом.", nil)
-				return
+		}
+		if command.Private && (m.Chat.Type != "private" || m.Chat.ID != m.From.ID) {
+			b.reply(ctx, j, "Статистика доступна администратору в личном чате с ботом.", nil)
+			return
+		}
+		if text, shared := command.Reply(commands.Telegram, b.admin, uint64(m.From.ID)); shared {
+			params := &tg.SendMessageParams{Text: text}
+			if command.Links {
+				params.ParseMode = models.ParseModeHTML
+				params.LinkPreviewOptions = &models.LinkPreviewOptions{IsDisabled: tg.True()}
 			}
-			b.reply(ctx, j, b.admin.Status(uint64(m.From.ID)), nil)
+			b.message(ctx, j, params)
 			return
-		case "/start", "/help":
+		}
+		switch command.Name {
+		case commands.Start, commands.Help:
 			j.query = ""
-		case "/search":
+		case commands.Search:
 			j.query = strings.TrimSpace(arg)
 		default:
 			return
@@ -152,8 +159,13 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 	} else if m.Chat.Type != "private" {
 		return
 	}
-	if j.query == "" || len([]rune(j.query)) > 200 {
-		b.reply(ctx, j, "Введите /search и название трека (до 200 символов). В личном чате можно просто написать название.\n/about — репозиторий и авторы.\n/status — статистика для администратора.", nil)
+	queue := b.queue
+	if id, ok := youtube.PlaylistID(j.query); ok {
+		j.list = id
+		j.query = ""
+		queue = b.albums
+	} else if j.query == "" || len([]rune(j.query)) > 200 {
+		b.reply(ctx, j, commands.TelegramHelp(), nil)
 		return
 	}
 	if !b.limits.Allow(uint64(m.From.ID)) {
@@ -161,7 +173,7 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		return
 	}
 	select {
-	case b.queue <- j:
+	case queue <- j:
 	default:
 		b.reply(ctx, j, busy, nil)
 	}
@@ -187,10 +199,16 @@ func buttonTitle(m *models.Message, data string) string {
 }
 
 func (b *Bot) reply(ctx context.Context, j job, text string, keyboard *models.InlineKeyboardMarkup) {
-	params := &tg.SendMessageParams{ChatID: j.chat, MessageThreadID: j.thread, Text: text}
+	params := &tg.SendMessageParams{Text: text}
 	if keyboard != nil {
 		params.ReplyMarkup = keyboard
 	}
+	b.message(ctx, j, params)
+}
+
+func (b *Bot) message(ctx context.Context, j job, params *tg.SendMessageParams) {
+	params.ChatID = j.chat
+	params.MessageThreadID = j.thread
 	if _, err := b.api.SendMessage(ctx, params); err != nil && ctx.Err() == nil {
 		slog.Warn("не удалось отправить сообщение в Telegram")
 	}
@@ -216,7 +234,7 @@ func (b *Bot) process(parent context.Context, j job) {
 	case j.id == "":
 		msg = "Поиск временно недоступен. Попробуйте позже."
 	case errors.Is(err, tooLarge):
-		msg = "Трек слишком большой для Telegram."
+		msg = "Файл больше 50 МиБ. Если это альбом, пришлите ссылку на плейлист YouTube с list=, и я отправлю треки по отдельности."
 	case errors.Is(err, youtube.ErrNoAudio), errors.Is(err, youtube.ErrLive):
 		msg = "У трека нет готовой дорожки M4A. Выберите другой результат."
 	}
