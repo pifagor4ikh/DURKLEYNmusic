@@ -2,9 +2,16 @@
 
 A music search bot. On Discord it joins the voice channel and plays the track. On Telegram it sends the track as a file.
 
-Stack: Go, disgo with godave (libdave, needs CGO), go-telegram/bot, kkdai/youtube, FFmpeg. yt-dlp is only a fallback. There is no code yet. Do not switch the stack without the user's approval.
+Stack: Go, disgo with dave-go, go-telegram/bot, kkdai/youtube, FFmpeg. yt-dlp is only a fallback. Do not switch the stack without the user's approval.
 
 The bot runs on a server, so low memory use is the top priority: stream audio instead of loading whole files and limit parallel downloads. YouTube rate-limits frequent requests: cache tracks, queue downloads and back off instead of retrying.
+
+## Code
+
+- `main.go`: startup and `.env`. `internal/discord`: commands and voice. `internal/player`: buffered Opus frames. `internal/webm`: Opus packets from WebM. `internal/youtube`: track lookup and ranged download.
+- Do not use `GetStream` from kkdai/youtube: it buffers the whole track in memory.
+- Encryption uses dave-go, so the build needs no CGO. libdave is the fallback.
+- Before committing run `gofmt -l .`, `go vet ./...` and `go test ./...`.
 
 ## Attribution
 
