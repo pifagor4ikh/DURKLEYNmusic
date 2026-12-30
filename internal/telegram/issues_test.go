@@ -122,6 +122,7 @@ func TestBlockedChat(t *testing.T) {
 				return audio{size: 1, data: strings.NewReader("x")}, nil
 			}
 			a := &album{job: job{chat: -1, list: "PL012345678910"}}
+			a.ctx, a.cancel = context.WithCancel(t.Context())
 			for i := range 10 {
 				a.ids = append(a.ids, fmt.Sprintf("abcdefghij%d", i))
 			}

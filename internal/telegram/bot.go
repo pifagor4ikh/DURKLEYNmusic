@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -31,6 +32,7 @@ type job struct {
 	thread    int
 	query, id string
 	list      string
+	run       *playlistRun          // только для плейлистов
 	menu      *tg.SendMessageParams // готовое меню для повторной отправки
 	retried   bool
 	last      bool // уведомление об отказе, больше не повторяем
@@ -54,6 +56,8 @@ type Bot struct {
 	next          int
 	used          [128]menuID
 	nextUsed      int
+	mu            sync.Mutex
+	runs          []*playlistRun
 }
 
 type menuID struct {
@@ -132,7 +136,11 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if q := u.CallbackQuery; q != nil {
-		answer, menu := b.selectButton(q)
+		if strings.HasPrefix(q.Data, stopPrefix) {
+			_, _ = api.AnswerCallbackQuery(ctx, &tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: b.stopList(ctx, q)})
+			return
+		}
+		answer, menu := b.selectButton(ctx, q)
 		if menu != nil {
 			defer removeMenu(ctx, api, *menu)
 		}
@@ -187,7 +195,6 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		j.findAlbum = true
 		j.query = name
 	}
-	queue := b.queue
 	if id, ok := youtube.PlaylistID(j.query); ok && youtube.IsMix(id) {
 		video, ok := youtube.VideoID(j.query)
 		if !ok {
@@ -198,7 +205,6 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 	} else if ok {
 		j.list = id
 		j.query = ""
-		queue = b.albums
 	} else if j.query == "" || len([]rune(j.query)) > 200 {
 		b.reply(ctx, j, commands.HelpText(commands.Telegram))
 		return
@@ -207,7 +213,7 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		b.reply(ctx, j, music.UserLimitMessage)
 		return
 	}
-	if msg := enqueue(queue, j); msg != "" {
+	if msg := b.accept(ctx, j, sender); msg != "" {
 		b.reply(ctx, j, msg)
 	}
 }
@@ -239,7 +245,14 @@ func removeMenu(ctx context.Context, api *tg.Bot, menu menuID) {
 	}
 }
 
-func (b *Bot) selectButton(q *models.CallbackQuery) (string, *menuID) {
+func (b *Bot) accept(ctx context.Context, j job, owner int64) string {
+	if j.list != "" {
+		return b.enqueueList(ctx, j, owner)
+	}
+	return enqueue(b.queue, j)
+}
+
+func (b *Bot) selectButton(ctx context.Context, q *models.CallbackQuery) (string, *menuID) {
 	const invalid = "Кнопка недоступна."
 	m := q.Message.Message
 	if m == nil {
@@ -250,7 +263,7 @@ func (b *Bot) selectButton(q *models.CallbackQuery) (string, *menuID) {
 		return invalid, nil
 	}
 	j := job{chat: m.Chat.ID, thread: topic(m)}
-	queue, answer := b.queue, "Отправлю трек."
+	answer := "Отправлю трек."
 	kind, id, _ := strings.Cut(q.Data, ":")
 	switch {
 	case kind == "track" && (videoID.MatchString(id) || scID.MatchString(id)):
@@ -260,7 +273,7 @@ func (b *Bot) selectButton(q *models.CallbackQuery) (string, *menuID) {
 			return invalid, nil
 		}
 	case kind == "album" && youtube.ValidAlbumID(id):
-		queue, j.list, answer = b.albums, id, "Отправлю треки по порядку."
+		j.list, answer = id, "Отправлю треки по порядку."
 	case q.Data == "findAlbum":
 		_, query, ok := strings.Cut(m.Text, "\n")
 		if !ok || query == "" || len([]rune(query)) > 200 {
@@ -277,7 +290,7 @@ func (b *Bot) selectButton(q *models.CallbackQuery) (string, *menuID) {
 	if !b.limits.Allow(uint64(q.From.ID)) {
 		return music.UserLimitMessage, nil
 	}
-	if msg := enqueue(queue, j); msg != "" {
+	if msg := b.accept(ctx, j, q.From.ID); msg != "" {
 		return msg, nil
 	}
 	b.used[b.nextUsed] = menu
