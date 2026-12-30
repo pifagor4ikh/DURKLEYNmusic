@@ -5,7 +5,7 @@
 - **Discord:** заходит в голосовой канал и включает трек.
 - **Telegram:** присылает трек файлом в чат.
 
-Кода пока нет, проект только начинается.
+Кода пока нет, проект только начинается. Что и в каком порядке делаем — в [плане](ROADMAP.md).
 
 ## Стек
 
@@ -16,6 +16,10 @@ Go: бот будет работать на сервере, поэтому гл�
 - [kkdai/youtube](https://github.com/kkdai/youtube) — загрузка треков с YouTube;
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) — запасной вариант, если основной способ сломается;
 - [FFmpeg](https://ffmpeg.org) — обработка звука.
+
+## Похожие проекты
+
+Большинство музыкальных ботов для Discord работает через [Lavalink](https://github.com/lavalink-devs/Lavalink) — отдельный сервер на Java. Нам хватит одной программы, а удачные решения берём из его библиотек [youtube-source](https://github.com/lavalink-devs/youtube-source) и [lavaplayer](https://github.com/lavalink-devs/lavaplayer). Подробнее — в [плане](ROADMAP.md#что-смотрели-у-других).
 
 ## Лицензия
 
