@@ -12,10 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -83,14 +83,14 @@ func TestSelectionAndResend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &Bot{api: api, queue: make(chan job, 2), dir: t.TempDir(), endpoint: srv.URL}
-	b.search = func(_ context.Context, q string) ([]result, error) {
+	b := &Bot{sources: music.NewSources(""), api: api, queue: make(chan job, 2), dir: t.TempDir(), endpoint: srv.URL}
+	b.search = func(_ context.Context, _ *youtube.Client, q string) ([]result, error) {
 		if q != "песня" {
 			t.Fatal(q)
 		}
 		return []result{{id, "Песня", "1:30"}, {"12345678901", "Другая", "1:20"}}, nil
 	}
-	b.source = func(_ context.Context, got string) (audio, error) {
+	b.source = func(_ context.Context, _ *youtube.Client, got string) (audio, error) {
 		if got != id {
 			t.Fatal(got)
 		}
@@ -129,12 +129,20 @@ func TestSelectionAndResend(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Другой экземпляр бота с тем же каталогом во время ограничения YouTube.
-	next := &Bot{api: api, dir: b.dir, pauseUntil: time.Now().Add(time.Minute)}
+	next := &Bot{sources: music.NewSources(""), api: api, dir: b.dir}
+	pause(t, next.sources)
 	if err := next.execute(ctx, j); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 2 || <-calls != "файл" || <-calls != "saved" {
 		t.Fatal("повторная отправка не использовала file_id")
+	}
+}
+
+func pause(t *testing.T, s *music.Sources) {
+	t.Helper()
+	if err := s.Do(t.Context(), func(*youtube.Client) error { return youtube.ErrLimited }, func() error { return nil }); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -148,7 +156,7 @@ func TestExpiredFileID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &Bot{api: api, dir: t.TempDir(), source: func(context.Context, string) (audio, error) { return audio{size: 51 << 20}, nil }}
+	b := &Bot{sources: music.NewSources(""), api: api, dir: t.TempDir(), source: func(context.Context, *youtube.Client, string) (audio, error) { return audio{size: 51 << 20}, nil }}
 	j := job{chat: 1, id: "abcdefghijk"}
 	if err := os.WriteFile(filepath.Join(b.dir, j.id+".id"), []byte("old"), 0600); err != nil {
 		t.Fatal(err)
@@ -156,7 +164,7 @@ func TestExpiredFileID(t *testing.T) {
 	if err := b.send(t.Context(), j); !errors.Is(err, tooLarge) {
 		t.Fatal(err)
 	}
-	b.pauseUntil = time.Now().Add(time.Minute)
+	pause(t, b.sources)
 	if err := b.send(t.Context(), j); !errors.Is(err, youtube.ErrLimited) {
 		t.Fatal(err)
 	}
@@ -180,5 +188,45 @@ func TestGroupSearch(t *testing.T) {
 	}
 	if len(b.queue) != 1 || <-b.queue != (job{chat: -12, thread: 15, query: "название трека"}) {
 		t.Fatal("неверный разбор команды в группе")
+	}
+}
+
+func TestSoundCloudDuringPause(t *testing.T) {
+	replies := make(chan string, 3)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		replies <- r.FormValue("text") + " " + r.FormValue("reply_markup")
+		fmt.Fprint(w, `{"ok":true,"result":{}}`)
+	}))
+	defer srv.Close()
+	api, err := tg.New("123:test", tg.WithServerURL(srv.URL), tg.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{api: api, sources: music.NewSources(""), dir: t.TempDir()}
+	calls := 0
+	b.search = func(context.Context, *youtube.Client, string) ([]result, error) {
+		calls++
+		return nil, youtube.ErrLimited
+	}
+	v := music.Candidate{Title: "Запись", Duration: 90, URL: "https://soundcloud.com/test/track"}
+	b.scSearch = func(_ context.Context, q string) (music.Candidate, error) {
+		if q == "Песня" {
+			return v, nil
+		}
+		return music.Candidate{}, youtube.ErrNotFound
+	}
+	for _, j := range []job{{chat: 1, query: "Песня"}, {chat: 1, id: "abcdefghijk", query: "Песня"}, {chat: 1, query: "Другая"}} {
+		b.process(t.Context(), j)
+		select {
+		case reply := <-replies:
+			if !strings.Contains(reply, "SoundCloud") || strings.Contains(reply, "track:"+soundID(v)) != (j.query == "Песня") {
+				t.Fatal(reply)
+			}
+		default:
+			t.Fatal("нет ответа")
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
 	}
 }

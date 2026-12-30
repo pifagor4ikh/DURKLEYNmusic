@@ -14,7 +14,7 @@ import (
 
 func library(t *testing.T, limit int64) *Library {
 	t.Helper()
-	l, err := New(t.TempDir(), limit)
+	l, err := New(t.TempDir(), limit, NewSources(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestCacheLimit(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatal(entries, err)
 	}
-	reopened, err := New(l.dir, l.limit)
+	reopened, err := New(l.dir, l.limit, NewSources(""))
 	if err != nil {
 		t.Fatal(err)
 	}

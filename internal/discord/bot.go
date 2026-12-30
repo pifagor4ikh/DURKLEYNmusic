@@ -50,6 +50,7 @@ var commands = []discord.ApplicationCommandCreate{
 type Bot struct {
 	client  *bot.Client
 	library *music.Library
+	limits  music.UserLimits
 
 	mu     sync.Mutex
 	guilds map[snowflake.ID]*guild
@@ -145,6 +146,9 @@ func (b *Bot) play(ctx context.Context, guildID, userID snowflake.ID, link strin
 	state, ok := b.client.Caches.VoiceState(guildID, userID)
 	if !ok || state.ChannelID == nil {
 		return "Сначала зайди в голосовой канал."
+	}
+	if !b.limits.Allow(uint64(userID)) {
+		return music.UserLimitMessage
 	}
 	channelID := *state.ChannelID
 
@@ -299,15 +303,17 @@ func explain(err error) string {
 	switch {
 	case errors.Is(err, youtube.ErrBadURL):
 		return "Укажи название трека или ссылку на YouTube."
+	case youtube.IsLimited(err):
+		if errors.Is(err, music.ErrNoTitle) {
+			return "YouTube ограничил запросы. Для поиска в SoundCloud укажи название вместо ссылки."
+		}
+		return "YouTube ограничил запросы. В SoundCloud не удалось найти или загрузить трек."
 	case errors.Is(err, youtube.ErrNotFound):
 		return "Трек не найден."
 	case errors.Is(err, youtube.ErrLive):
 		return "Прямые эфиры не поддерживаются."
 	case errors.Is(err, youtube.ErrNoAudio):
 		return "У этого видео нет подходящего звука."
-	case errors.Is(err, youtube.ErrLimited):
-		slog.Warn("лимит YouTube", "err", err)
-		return "YouTube временно ограничил запросы, попробуй позже."
 	default:
 		slog.Error("загрузка трека", "err", err)
 		return "Не получилось загрузить трек."
