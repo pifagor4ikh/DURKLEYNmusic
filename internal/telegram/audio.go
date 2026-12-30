@@ -51,13 +51,24 @@ func metadata(title, channel string) (string, string) {
 func (b *Bot) send(ctx context.Context, j job) error {
 	path := filepath.Join(b.dir, j.id+".id")
 	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-		_, err = b.api.SendAudio(ctx, &tg.SendAudioParams{ChatID: j.chat, MessageThreadID: j.thread, Audio: &models.InputFileString{Data: string(data)}})
-		if err == nil || !errors.Is(err, tg.ErrorBadRequest) {
-			return err
+		for i, id := range strings.Split(string(data), "\n") {
+			_, err = b.api.SendAudio(ctx, &tg.SendAudioParams{ChatID: j.chat, MessageThreadID: j.thread, Audio: &models.InputFileString{Data: id}})
+			if err == nil {
+				continue
+			}
+			reason := strings.ToLower(err.Error())
+			if !errors.Is(err, tg.ErrorBadRequest) || !(strings.Contains(reason, "file identifier") || strings.Contains(reason, "file_id") || strings.Contains(reason, "file reference")) {
+				return err
+			}
+			// Не отправляем уже доставленные части повторно при сбое в середине.
+			os.Remove(path)
+			if i > 0 {
+				return err
+			}
+			break
 		}
-		reason := strings.ToLower(err.Error())
-		if !strings.Contains(reason, "file identifier") && !strings.Contains(reason, "file_id") && !strings.Contains(reason, "file reference") {
-			return err
+		if err == nil {
+			return nil
 		}
 	}
 	if scID.MatchString(j.id) {
@@ -85,7 +96,10 @@ func (b *Bot) send(ctx context.Context, j job) error {
 var errExpired = errors.New("устаревшая кнопка")
 
 func (b *Bot) sendSoundCloud(ctx context.Context, j job, v music.Candidate, path string) error {
-	f, err := os.CreateTemp(b.dir, "sc-*.part")
+	if err := os.MkdirAll(".tmp", 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(".tmp", "sc-*.part")
 	if err != nil {
 		return err
 	}
@@ -94,7 +108,7 @@ func (b *Bot) sendSoundCloud(ctx context.Context, j job, v music.Candidate, path
 	var size int64
 	err = b.sources.Do(ctx, nil, func() error {
 		var downloadErr error
-		size, downloadErr = music.SoundCloudMP3(ctx, v, f, 50<<20)
+		size, downloadErr = music.SoundCloudMP3(ctx, v, f, maxSourceSize)
 		return downloadErr
 	})
 	if err != nil {
@@ -105,10 +119,14 @@ func (b *Bot) sendSoundCloud(ctx context.Context, j job, v music.Candidate, path
 }
 
 func (b *Bot) saveUpload(ctx context.Context, j job, a audio, path string) error {
-	if a.size > 50<<20 {
-		return tooLarge
+	endpoint := b.endpoint + "/bot" + b.api.Token() + "/sendAudio"
+	var id string
+	var err error
+	if a.size > maxAudioSize {
+		id, err = sendParts(ctx, endpoint, j, a)
+	} else {
+		id, err = upload(ctx, endpoint, j, a)
 	}
-	id, err := upload(ctx, b.endpoint+"/bot"+b.api.Token()+"/sendAudio", j, a)
 	if err != nil {
 		return err
 	}
@@ -129,11 +147,10 @@ func upload(ctx context.Context, endpoint string, j job, a audio) (string, error
 	}
 	form.WriteField("title", a.title)
 	form.WriteField("performer", a.performer)
-	form.WriteField("duration", strconv.Itoa(a.duration))
-	ext := ".m4a"
-	if scID.MatchString(j.id) {
-		ext = ".mp3"
+	if a.duration > 0 {
+		form.WriteField("duration", strconv.Itoa(a.duration))
 	}
+	ext := audioExtension(j)
 	if _, err := form.CreateFormFile("audio", j.id+ext); err != nil {
 		return "", err
 	}
