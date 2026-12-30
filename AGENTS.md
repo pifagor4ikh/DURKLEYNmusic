@@ -8,7 +8,9 @@ The bot runs on a server, so low memory use is the top priority: stream audio in
 
 ## Code
 
-- `main.go`: startup and `.env`. `internal/discord`: commands and voice. `internal/player`: buffered Opus frames. `internal/webm`: Opus packets from WebM. `internal/youtube`: track lookup and ranged download.
+- `main.go`: startup and `.env`. `internal/commands`: command catalog and shared replies. `internal/info`: admin access and process statistics.
+- `internal/discord`: voice and per-server queues. `internal/telegram`: search, playlists, uploads and `file_id` reuse.
+- `internal/music`: source selection, limits, external tools and disk cache. `internal/youtube`: YouTube clients and ranged downloads. `internal/webm` and `internal/player`: Opus packets and playback.
 - Do not use `GetStream` from kkdai/youtube: it buffers the whole track in memory.
 - Encryption uses dave-go, so the build needs no CGO. libdave is the fallback.
 - Before committing run `gofmt -l .`, `go vet ./...` and `go test ./...`.
@@ -18,7 +20,7 @@ The bot runs on a server, so low memory use is the top priority: stream audio in
 - Never add AI attribution: no `Co-Authored-By` trailers, "Generated with" lines, model names, badges or signatures. This covers commits, pull requests, issues, code, docs and releases.
 - Do not list AI as an author, contributor, reviewer or maintainer.
 - Keep the configured Git identity.
-- Keep third-party licenses and copyright notices.
+- Keep third-party licenses and copyright notices. Check `THIRD_PARTY_NOTICES.txt` when dependencies change.
 
 ## Writing
 
