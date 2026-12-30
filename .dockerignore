@@ -3,8 +3,14 @@
 **/.env.*
 **/cookies.txt
 
-# Временные файлы
+# Локальные данные и сборки
 .tmp/
+data/telegram/
+.cache/
+DURKLEYNmusic
+DURKLEYNmusic.exe
+**/*.test
+**/*.test.exe
 
 # Не нужно для сборки
 .git/
@@ -13,5 +19,3 @@
 .dockerignore
 Dockerfile
 *.md
-data/telegram/
-.cache/

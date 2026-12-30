@@ -18,7 +18,7 @@ type result struct{ ID, Title, Duration string }
 
 var videoID = regexp.MustCompile("^[a-zA-Z0-9_-]{11}$")
 
-// Адаптер для Telegram до подключения общего поиска из пункта 2.
+// Поиск для кнопок Telegram возвращает до пяти вариантов трека.
 func search(ctx context.Context, client *youtube.Client, query string) ([]result, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.youtube.com/results?search_query="+url.QueryEscape(query), nil)
 	if err != nil {

@@ -1,5 +1,11 @@
 .env
+.env.*
+!.env.example
 cookies.txt
 .tmp/
 data/telegram/
 .cache/
+/DURKLEYNmusic
+/DURKLEYNmusic.exe
+*.test
+*.test.exe
