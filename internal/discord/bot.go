@@ -20,6 +20,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/thomas-vilte/dave-go/session"
 
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/commands"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
@@ -27,28 +28,21 @@ import (
 
 const defaultBitrate = 64_000
 
-var commands = []discord.ApplicationCommandCreate{
-	discord.SlashCommandCreate{
-		Name:        "play",
-		Description: "Включить трек или добавить его в очередь",
-		Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
-		Options: []discord.ApplicationCommandOption{
-			discord.ApplicationCommandOptionString{
-				Name:        "link",
-				Description: "Название трека или ссылка на YouTube",
-				Required:    true,
-			},
-		},
-	},
-	discord.SlashCommandCreate{
-		Name:        "stop",
-		Description: "Остановить музыку и выйти из канала",
-		Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
-	},
-	discord.SlashCommandCreate{Name: "skip", Description: "Пропустить текущий трек", Contexts: []discord.InteractionContextType{discord.InteractionContextTypeGuild}},
-	discord.SlashCommandCreate{Name: "queue", Description: "Показать очередь сервера", Contexts: []discord.InteractionContextType{discord.InteractionContextTypeGuild}},
-	discord.SlashCommandCreate{Name: "about", Description: "Репозиторий и авторы бота"},
-	discord.SlashCommandCreate{Name: "status", Description: "Статистика процесса для администратора бота"},
+func slashCommands() []discord.ApplicationCommandCreate {
+	var result []discord.ApplicationCommandCreate
+	for _, cmd := range commands.List(commands.Discord) {
+		item := discord.SlashCommandCreate{Name: cmd.Name, Description: cmd.Description}
+		if cmd.Name == commands.Play {
+			item.Options = []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionString{Name: "link", Description: "Название трека или ссылка на YouTube", Required: true},
+			}
+		}
+		if cmd.GuildOnly() {
+			item.Contexts = []discord.InteractionContextType{discord.InteractionContextTypeGuild}
+		}
+		result = append(result, item)
+	}
+	return result
 }
 
 type library interface {
@@ -89,7 +83,7 @@ func New(token string, library *music.Library, admin info.Admin) (*Bot, error) {
 
 // Start регистрирует команды и подключается к Discord.
 func (b *Bot) Start(ctx context.Context) error {
-	if _, err := b.client.Rest.SetGlobalCommands(b.client.ApplicationID, commands); err != nil {
+	if _, err := b.client.Rest.SetGlobalCommands(b.client.ApplicationID, slashCommands()); err != nil {
 		return fmt.Errorf("регистрация команд: %w", err)
 	}
 	return b.client.OpenGateway(ctx)
@@ -116,24 +110,24 @@ func (b *Bot) Close(ctx context.Context) {
 func (b *Bot) onCommand(e *events.ApplicationCommandInteractionCreate) {
 	data := e.SlashCommandInteractionData()
 	name := data.CommandName()
-	if err := e.DeferCreateMessage(name == "status"); err != nil {
+	cmd, known := commands.Lookup(commands.Discord, name)
+	if err := e.DeferCreateMessage(!known || cmd.Private); err != nil {
 		slog.Error("ответ на команду", "err", err)
 		return
 	}
 	go func() {
-		text := "Эта команда доступна на сервере."
-		switch name {
-		case "status":
-			text = b.admin.Status(uint64(e.User().ID))
-		case "about":
-			text = info.About
-		default:
-			if id := e.GuildID(); id != nil {
+		text, shared := cmd.Reply(commands.Discord, b.admin, uint64(e.User().ID))
+		if !shared {
+			text = "Эта команда доступна на сервере."
+			if id := e.GuildID(); known && id != nil {
 				text = b.control(*id, e.User().ID, name, strings.TrimSpace(data.String("link")))
 			}
 		}
-		_, err := b.client.Rest.UpdateInteractionResponse(e.ApplicationID(), e.Token(),
-			discord.NewMessageUpdate().WithContent(text).WithAllowedMentions(&discord.AllowedMentions{}))
+		response := discord.NewMessageUpdate().WithContent(text).WithAllowedMentions(&discord.AllowedMentions{})
+		if cmd.Links {
+			response = response.WithSuppressEmbeds(true)
+		}
+		_, err := b.client.Rest.UpdateInteractionResponse(e.ApplicationID(), e.Token(), response)
 		if err != nil {
 			slog.Error("ответ на команду", "err", err)
 		}

@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-const About = `DURKLEYNmusic — музыкальный бот для Discord и Telegram.
-Авторы — pifagor4ikh, endercodezz и участники проекта.
-Лицензия MIT
-https://github.com/pifagor4ikh/DURKLEYNmusic`
 const Denied = "Команда доступна только администратору бота."
 
 var started = time.Now()

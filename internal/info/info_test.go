@@ -28,7 +28,4 @@ func TestAccess(t *testing.T) {
 	if (runtime.GOOS == "linux" || runtime.GOOS == "windows") && resident() == 0 {
 		t.Fatal("нет замера ОЗУ")
 	}
-	if !strings.Contains(About, "github.com/pifagor4ikh/DURKLEYNmusic") || !strings.Contains(About, "endercodezz") {
-		t.Fatal(About)
-	}
 }

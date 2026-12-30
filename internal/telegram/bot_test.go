@@ -235,6 +235,14 @@ func TestSoundCloudDuringPause(t *testing.T) {
 func TestInfoCommands(t *testing.T) {
 	replies := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.FormValue("text"), "DURKLEYNmusic") {
+			var options models.LinkPreviewOptions
+			if err := json.Unmarshal([]byte(r.FormValue("link_preview_options")), &options); err != nil || options.IsDisabled == nil || !*options.IsDisabled || r.FormValue("parse_mode") != "HTML" {
+				t.Error("для /about нужны HTML и отключённое превью")
+			}
+		} else if r.FormValue("parse_mode") != "" {
+			t.Error("лишняя разметка в ответе")
+		}
 		replies <- r.FormValue("text")
 		fmt.Fprint(w, `{"ok":true,"result":{}}`)
 	}))
@@ -254,7 +262,7 @@ func TestInfoCommands(t *testing.T) {
 		{"/status", 8, 8, "private", info.Denied},
 		{"/status@MusicBot", 7, -1, "supergroup", "в личном чате"},
 		{"/status", 7, 8, "private", "в личном чате"},
-		{"/about", 8, -1, "group", info.About},
+		{"/about", 8, -1, "group", `<a href="https://github.com/pifagor4ikh/DURKLEYNmusic">DURKLEYNmusic</a>`},
 	} {
 		m := &models.Message{Text: tc.cmd, From: &models.User{ID: tc.from}, Chat: models.Chat{ID: tc.chat, Type: tc.kind}}
 		b.handle(t.Context(), api, &models.Update{Message: m})
