@@ -530,7 +530,7 @@ SOFTWARE.
 ========================================================================
 
 Лицензии klauspost/compress
-github.com/klauspost/compress v1.19.2
+github.com/klauspost/compress v1.20.2
 
 Copyright (c) 2012 The Go Authors. All rights reserved.
 Copyright (c) 2019 Klaus Post. All rights reserved.
@@ -840,7 +840,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ========================================================================
 
 MIT
-github.com/klauspost/compress v1.19.2 — zstd/internal/xxhash/LICENSE.txt
+github.com/klauspost/compress v1.20.2 — zstd/internal/xxhash/LICENSE.txt
 
 Copyright (c) 2016 Caleb Spare
 
