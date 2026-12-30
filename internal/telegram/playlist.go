@@ -12,6 +12,7 @@ import (
 )
 
 type album struct {
+	progress             delivery
 	job                  job
 	ids                  []string
 	sent, skipped, large int
@@ -22,6 +23,11 @@ type album struct {
 // можно обслуживать обычные запросы, не занимая очередь источников.
 func (b *Bot) work(ctx context.Context) {
 	var current *album
+	defer func() {
+		if current != nil {
+			current.progress.clear()
+		}
+	}()
 	var next <-chan time.Time
 	for ctx.Err() == nil {
 		albums := b.albums
@@ -95,6 +101,7 @@ func (b *Bot) notice(parent context.Context, j job, message string) {
 func (a *album) step(parent context.Context, b *Bot) time.Duration {
 	j := a.job
 	j.id = a.ids[0]
+	j.delivery = &a.progress
 	if !videoID.MatchString(j.id) {
 		a.ids = a.ids[1:]
 		a.skipped++
@@ -102,6 +109,12 @@ func (a *album) step(parent context.Context, b *Bot) time.Duration {
 	}
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	defer cancel()
+	keep := false
+	defer func() {
+		if !keep {
+			a.progress.clear()
+		}
+	}()
 	err := b.send(ctx, j)
 	var limited *tg.TooManyRequestsError
 	switch {
@@ -123,6 +136,7 @@ func (a *album) step(parent context.Context, b *Bot) time.Duration {
 			a.skipped += len(a.ids)
 			a.ids = nil
 		}
+		keep = !a.waiting && limited != nil
 		a.waiting = true
 		return delay
 	default:

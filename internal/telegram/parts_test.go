@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	tg "github.com/go-telegram/bot"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
@@ -74,6 +75,11 @@ func TestLargeAudio(t *testing.T) {
 		} else {
 			calls <- "кэш " + id
 		}
+		if len(calls) == 2 || len(calls) == 5 {
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"ok":false,"error_code":429,"parameters":{"retry_after":17}}`)
+			return
+		}
 		fmt.Fprintf(w, `{"ok":true,"result":{"audio":{"file_id":%q}}}`, id)
 	}))
 	defer srv.Close()
@@ -86,14 +92,19 @@ func TestLargeAudio(t *testing.T) {
 		return audio{"Запись", "Группа", 3, maxAudioSize + int64(len(data)), f}, nil
 	}
 	for range 2 {
-		if err := b.send(t.Context(), job{chat: 1, id: "abcdefghijk"}); err != nil {
-			t.Fatal(err)
+		a := &album{job: job{chat: 1, list: "PL012345678910"}, ids: []string{"abcdefghijk"}}
+		if delay := a.step(t.Context(), b); delay != 17*time.Second || a.sent != 0 || len(a.ids) != 1 {
+			t.Fatal(delay, a)
+		}
+		a.step(t.Context(), b)
+		if a.sent != 1 || len(a.ids) != 0 {
+			t.Fatal(a)
 		}
 	}
-	if len(calls) != 4 {
-		t.Fatalf("запросов: %d", len(calls))
+	if len(calls) != 6 {
+		t.Fatal(len(calls))
 	}
-	for _, want := range []string{"Запись · 1/2", "Запись · 2/2", "кэш Запись · 1/2", "кэш Запись · 2/2"} {
+	for _, want := range []string{"Запись · 1/2", "Запись · 2/2", "Запись · 2/2", "кэш Запись · 1/2", "кэш Запись · 2/2", "кэш Запись · 2/2"} {
 		if got := <-calls; got != want {
 			t.Fatalf("получено %q, нужно %q", got, want)
 		}

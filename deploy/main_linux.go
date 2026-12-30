@@ -72,7 +72,10 @@ func latest(url string) (string, error) {
 	return v, nil
 }
 
-type state struct{ Current, Previous, Skip string }
+type state struct {
+	Current, Previous, Skip string
+	Images                  map[string]string `json:",omitempty"`
+}
 
 func readState() (state, error) {
 	var s state
@@ -100,7 +103,10 @@ func save(s state) error {
 type composeFunc func(version string, args ...string) (string, error)
 
 func compose(version string, args ...string) (string, error) {
-	cmd := exec.Command("docker", append([]string{"compose", "--env-file", "/dev/null"}, args...)...)
+	if args[0] != "image" && args[0] != "container" {
+		args = append([]string{"compose", "--env-file", "/dev/null"}, args...)
+	}
+	cmd := exec.Command("docker", args...)
 	cmd.Env = append(os.Environ(), "DURKLEYN_VERSION="+version)
 	cmd.Stderr = os.Stderr
 	data, err := cmd.Output()
@@ -116,10 +122,59 @@ func up(run composeFunc, v string) error {
 const pause = `cd /app/.tmp && touch ready.pause || exit 1
 if test -f ready.busy; then rm -f ready.pause; echo busy; else echo idle; fi`
 
+const repository = "ghcr.io/pifagor4ikh/durkleynmusic:"
+
+func imageID(run composeFunc, v string) (string, error) {
+	return run(v, "image", "ls", "--no-trunc", "--quiet", repository+v)
+}
+
+// Удаляем только свои теги. При смене владельца тега или ошибке Docker
+// безопаснее оставить образ на диске. Учитываем и остановленные контейнеры.
+func (s *state) cleanup(run composeFunc) {
+	before := len(s.Images)
+	for v, id := range s.Images {
+		if !stable.MatchString(v) || v == s.Current || v == s.Previous || id == "" {
+			continue
+		}
+		actual, err := imageID(run, v)
+		if err != nil {
+			continue
+		}
+		if actual != id {
+			delete(s.Images, v)
+			continue
+		}
+		used, err := run(v, "container", "ls", "-aq", "--filter", "ancestor="+id)
+		if err != nil || used != "" {
+			continue
+		}
+		if _, err := run(v, "image", "rm", "--no-prune", repository+v); err == nil {
+			delete(s.Images, v)
+		}
+	}
+	if len(s.Images) != before {
+		if err := save(*s); err != nil {
+			fmt.Fprintln(os.Stderr, "Не удалось сохранить список образов:", err)
+		}
+	}
+}
+
 func change(run composeFunc, s state, target, action string) error {
 	if action != "rollback" {
+		before, lookupErr := imageID(run, target)
 		if _, err := run(target, "pull", "bot"); err != nil {
 			return fmt.Errorf("загрузка образа %s: %w", target, err)
+		}
+		if id, err := imageID(run, target); err == nil && id != "" && lookupErr == nil && before != id {
+			if s.Images == nil {
+				s.Images = make(map[string]string)
+			}
+			s.Images[target] = id
+			if s.Current != "" {
+				if err := save(s); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if s.Current != "" {
@@ -145,7 +200,7 @@ func change(run composeFunc, s state, target, action string) error {
 			time.Sleep(30 * time.Second)
 		}
 	}
-	next := state{Current: target, Previous: s.Current}
+	next := state{Current: target, Previous: s.Current, Images: s.Images}
 	if action == "rollback" {
 		next.Skip = s.Current
 	}
@@ -154,6 +209,9 @@ func change(run composeFunc, s state, target, action string) error {
 		err = save(next)
 	}
 	if err == nil {
+		if action != "rollback" {
+			next.cleanup(run)
+		}
 		fmt.Println("Запущена версия", target)
 		return nil
 	}
