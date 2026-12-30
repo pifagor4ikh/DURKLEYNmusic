@@ -16,6 +16,7 @@ const bufferedFrames = 1500
 // Stream читает WebM в фоне. Подходит как voice.OpusFrameProvider.
 type Stream struct {
 	frames chan []byte
+	done   <-chan struct{}
 	cancel context.CancelFunc
 	onEnd  func(error)
 	once   sync.Once
@@ -28,6 +29,7 @@ func New(open func(context.Context) io.Reader, onEnd func(error)) *Stream {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Stream{
 		frames: make(chan []byte, bufferedFrames),
+		done:   ctx.Done(),
 		cancel: cancel,
 		onEnd:  onEnd,
 	}
@@ -62,6 +64,12 @@ func (s *Stream) read(ctx context.Context, r *webm.Reader) {
 
 // ProvideOpusFrame не ждёт сеть: если кадра ещё нет, Discord получит тишину.
 func (s *Stream) ProvideOpusFrame() ([]byte, error) {
+	// При пропуске трека в буфере может оставаться до 30 секунд звука.
+	select {
+	case <-s.done:
+		return nil, io.EOF
+	default:
+	}
 	select {
 	case frame, ok := <-s.frames:
 		if !ok {

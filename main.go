@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/discord"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/telegram"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
@@ -43,7 +44,11 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		b, err := discord.New(token, library)
+		admin, err := info.ParseAdmin(os.Getenv("DISCORD_ADMIN_ID"))
+		if err != nil {
+			return errors.New("DISCORD_ADMIN_ID должен быть положительным числовым ID")
+		}
+		b, err := discord.New(token, library, admin)
 		if err != nil {
 			return err
 		}
@@ -58,7 +63,11 @@ func run() error {
 		slog.Info("Discord запущен", "добавить на сервер", b.InviteURL())
 	}
 	if tgToken != "" {
-		b, err := telegram.New(tgToken, youtube.New())
+		admin, err := info.ParseAdmin(os.Getenv("TELEGRAM_ADMIN_ID"))
+		if err != nil {
+			return errors.New("TELEGRAM_ADMIN_ID должен быть положительным числовым ID")
+		}
+		b, err := telegram.New(tgToken, youtube.New(), admin)
 		if err != nil {
 			return err
 		}

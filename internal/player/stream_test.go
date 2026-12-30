@@ -64,7 +64,9 @@ func TestStreamReportsError(t *testing.T) {
 func TestStreamCloseIsSilent(t *testing.T) {
 	s, end := start(append(bytes.Clone(cluster), bytes.Repeat(block, bufferedFrames*2)...))
 	s.Close()
-	play(t, s)
+	if n := play(t, s); n != 0 {
+		t.Fatalf("после остановки выдано кадров: %d", n)
+	}
 	time.Sleep(20 * time.Millisecond)
 	if len(end) != 0 {
 		t.Fatal("onEnd вызван после Close")

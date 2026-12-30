@@ -16,6 +16,7 @@ import (
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -180,5 +181,42 @@ func TestGroupSearch(t *testing.T) {
 	}
 	if len(b.queue) != 1 || <-b.queue != (job{chat: -12, thread: 15, query: "название трека"}) {
 		t.Fatal("неверный разбор команды в группе")
+	}
+}
+
+func TestInfoCommands(t *testing.T) {
+	replies := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		replies <- r.FormValue("text")
+		fmt.Fprint(w, `{"ok":true,"result":{}}`)
+	}))
+	defer srv.Close()
+	api, err := tg.New("123:test", tg.WithServerURL(srv.URL), tg.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{api: api, admin: 7, username: "MusicBot"}
+	for _, tc := range []struct {
+		cmd        string
+		from, chat int64
+		kind       models.ChatType
+		want       string
+	}{
+		{"/status", 7, 7, "private", "ОЗУ процесса"},
+		{"/status", 8, 8, "private", info.Denied},
+		{"/status@MusicBot", 7, -1, "supergroup", "в личном чате"},
+		{"/status", 7, 8, "private", "в личном чате"},
+		{"/about", 8, -1, "group", info.About},
+	} {
+		m := &models.Message{Text: tc.cmd, From: &models.User{ID: tc.from}, Chat: models.Chat{ID: tc.chat, Type: tc.kind}}
+		b.handle(t.Context(), api, &models.Update{Message: m})
+		select {
+		case got := <-replies:
+			if !strings.Contains(got, tc.want) || strings.Contains(got, "ОЗУ") != (tc.want == "ОЗУ процесса") {
+				t.Fatal(got)
+			}
+		default:
+			t.Fatal("нет ответа на команду")
+		}
 	}
 }
