@@ -37,5 +37,6 @@ The bot runs on a server, so low memory use is the top priority: stream audio in
 
 ## Git
 
+- Use only GitHub CLI (`gh`, including `gh api`) for GitHub operations. Use Git for version control and branch transfers.
 - Work in a branch and merge into `main` through a pull request. Never force push.
 - Never commit tokens, cookies, `.env` files or downloaded music.
