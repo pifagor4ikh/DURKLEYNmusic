@@ -74,7 +74,12 @@ func (b *Bot) send(ctx context.Context, j job) error {
 			return err
 		}
 		return b.saveUpload(ctx, j, a, path)
-	}, func() error { return b.offer(ctx, j) })
+	}, func() error {
+		if j.list != "" {
+			return youtube.ErrLimited
+		}
+		return b.offer(ctx, j)
+	})
 }
 
 var errExpired = errors.New("устаревшая кнопка")
@@ -149,7 +154,11 @@ func upload(ctx context.Context, endpoint string, j job, a audio) (string, error
 	}
 	defer resp.Body.Close()
 	var reply struct {
-		OK     bool
+		OK         bool
+		Code       int `json:"error_code"`
+		Parameters struct {
+			RetryAfter int `json:"retry_after"`
+		}
 		Result struct {
 			Audio struct {
 				FileID string `json:"file_id"`
@@ -158,6 +167,12 @@ func upload(ctx context.Context, endpoint string, j job, a audio) (string, error
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&reply); err != nil {
 		return "", err
+	}
+	if reply.Code == http.StatusTooManyRequests {
+		return "", &tg.TooManyRequestsError{Message: "Telegram ограничил отправку", RetryAfter: reply.Parameters.RetryAfter}
+	}
+	if reply.Code == http.StatusForbidden {
+		return "", tg.ErrorForbidden
 	}
 	if !reply.OK || reply.Result.Audio.FileID == "" {
 		return "", errors.New("Telegram не принял аудио")

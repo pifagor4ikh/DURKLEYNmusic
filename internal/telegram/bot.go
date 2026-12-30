@@ -24,6 +24,7 @@ type job struct {
 	chat      int64
 	thread    int
 	query, id string
+	list      string
 }
 
 type Bot struct {
@@ -31,6 +32,8 @@ type Bot struct {
 	api           *tg.Bot
 	username      string
 	queue         chan job
+	albums        chan job
+	playlist      func(context.Context, *youtube.Client, string) ([]string, error)
 	search        func(context.Context, *youtube.Client, string) ([]result, error)
 	source        func(context.Context, *youtube.Client, string) (audio, error)
 	endpoint, dir string
@@ -45,6 +48,8 @@ func New(token string, sources *music.Sources, admin info.Admin) (*Bot, error) {
 	b := &Bot{
 		admin:    admin,
 		queue:    make(chan job, 12),
+		albums:   make(chan job, 12),
+		playlist: func(ctx context.Context, c *youtube.Client, id string) ([]string, error) { return c.Playlist(ctx, id) },
 		search:   search,
 		source:   openAudio,
 		sources:  sources,
@@ -82,14 +87,7 @@ func (b *Bot) Start(ctx context.Context) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case j := <-b.queue:
-				b.process(ctx, j)
-			}
-		}
+		b.work(ctx)
 	}()
 	b.api.Start(ctx)
 	cancel()
@@ -152,8 +150,13 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 	} else if m.Chat.Type != "private" {
 		return
 	}
-	if j.query == "" || len([]rune(j.query)) > 200 {
-		b.reply(ctx, j, "Введите /search и название трека (до 200 символов). В личном чате можно просто написать название.\n/about — репозиторий и авторы.\n/status — статистика для администратора.", nil)
+	queue := b.queue
+	if id, ok := youtube.PlaylistID(j.query); ok {
+		j.list = id
+		j.query = ""
+		queue = b.albums
+	} else if j.query == "" || len([]rune(j.query)) > 200 {
+		b.reply(ctx, j, "Введите /search и название трека или ссылку на плейлист YouTube. В личном чате можно без команды.\n/about — репозиторий и авторы.\n/status — статистика для администратора.", nil)
 		return
 	}
 	if !b.limits.Allow(uint64(m.From.ID)) {
@@ -161,7 +164,7 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		return
 	}
 	select {
-	case b.queue <- j:
+	case queue <- j:
 	default:
 		b.reply(ctx, j, busy, nil)
 	}
@@ -216,7 +219,7 @@ func (b *Bot) process(parent context.Context, j job) {
 	case j.id == "":
 		msg = "Поиск временно недоступен. Попробуйте позже."
 	case errors.Is(err, tooLarge):
-		msg = "Трек слишком большой для Telegram."
+		msg = "Файл больше 50 МиБ. Если это альбом, пришлите ссылку на плейлист YouTube с list=, и я отправлю треки по отдельности."
 	case errors.Is(err, youtube.ErrNoAudio), errors.Is(err, youtube.ErrLive):
 		msg = "У трека нет готовой дорожки M4A. Выберите другой результат."
 	}
