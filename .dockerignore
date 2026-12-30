@@ -14,3 +14,4 @@
 Dockerfile
 *.md
 data/telegram/
+.cache/
