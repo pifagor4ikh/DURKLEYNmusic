@@ -8,8 +8,8 @@ import (
 )
 
 func TestDefaultClient(t *testing.T) {
-	if yt.DefaultClient.Name == yt.TVClient.Name {
-		t.Fatal("TVClient требует слишком много памяти")
+	if yt.DefaultClient.Name != yt.VisionOSClient.Name {
+		t.Fatal("ожидался клиент VisionOS")
 	}
 }
 

@@ -114,7 +114,7 @@ func (b *Bot) sendSoundCloud(ctx context.Context, j job, v music.Candidate, path
 	if err != nil {
 		return err
 	}
-	title, artist := metadata(v.Title, "")
+	title, artist := metadata(v.Title, v.Artist)
 	return b.saveUpload(ctx, j, audio{title, artist, int(v.Duration), size, f}, path)
 }
 

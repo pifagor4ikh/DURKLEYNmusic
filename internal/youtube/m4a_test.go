@@ -17,3 +17,13 @@ func TestPickM4A(t *testing.T) {
 		t.Fatal("неверный выбор M4A")
 	}
 }
+
+func TestUseM4A(t *testing.T) {
+	const link = "https://example.org/audio"
+	track := &Track{client: New(), video: &yt.Video{Formats: yt.FormatList{
+		{ItagNo: 140, MimeType: "audio/mp4", ContentLength: 30, URL: link},
+	}}}
+	if err := track.UseM4A(t.Context()); err != nil || track.url != link || track.format.ItagNo != 140 {
+		t.Fatal("не удалось выбрать запасную дорожку", err)
+	}
+}

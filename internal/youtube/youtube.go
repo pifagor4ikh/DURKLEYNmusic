@@ -37,6 +37,7 @@ type Track struct {
 	format *yt.Format
 	url    string
 	client *Client
+	video  *yt.Video
 }
 
 type Client struct {
@@ -50,7 +51,7 @@ func New() *Client {
 	return &Client{yt: &yt.Client{HTTPClient: h}, http: h}
 }
 
-// Track получает трек по ссылке. Битрейт канала в бит/с определяет качество.
+// Track возвращает метаданные даже при ошибке выбора Opus, чтобы можно было вызвать UseM4A.
 func (c *Client) Track(ctx context.Context, link string, bitrate int) (*Track, error) {
 	id, err := videoID(link)
 	if err != nil {
@@ -64,25 +65,33 @@ func (c *Client) Track(ctx context.Context, link string, bitrate int) (*Track, e
 	if err != nil {
 		return nil, wrap(err)
 	}
-	if video.IsLiveNow || video.Duration == 0 {
+	if video.Duration <= 0 {
 		return nil, ErrLive
 	}
-	format := pick(video.Formats, bitrate)
+	t := &Track{Title: video.Title, Duration: video.Duration, id: id, client: c, video: video}
+	return t, t.selectFormat(ctx, pick(video.Formats, bitrate))
+}
+
+// UseM4A выбирает запасную дорожку из уже полученного списка форматов.
+func (t *Track) UseM4A(ctx context.Context) error {
+	t.client.mu.Lock()
+	defer t.client.mu.Unlock()
+	if t.video == nil {
+		return ErrNoAudio
+	}
+	return t.selectFormat(ctx, pickM4A(t.video.Formats))
+}
+
+func (t *Track) selectFormat(ctx context.Context, format *yt.Format) error {
 	if format == nil {
-		return nil, ErrNoAudio
+		return ErrNoAudio
 	}
-	streamURL, err := c.yt.GetStreamURLContext(ctx, video, format)
+	link, err := t.client.yt.GetStreamURLContext(ctx, t.video, format)
 	if err != nil {
-		return nil, wrap(err)
+		return wrap(err)
 	}
-	return &Track{
-		Title:    video.Title,
-		Duration: video.Duration,
-		id:       id,
-		format:   format,
-		url:      streamURL,
-		client:   c,
-	}, nil
+	t.format, t.url = format, link
+	return nil
 }
 
 // refresh получает новую ссылку на тот же файл. YouTube иногда посреди трека
@@ -107,7 +116,7 @@ func (t *Track) refresh(ctx context.Context) (string, error) {
 	return "", ErrNoAudio
 }
 
-// Open начинает чтение звука в формате WebM.
+// Open начинает чтение звука выбранной дорожки.
 func (t *Track) Open(ctx context.Context) io.Reader {
 	return &rangeReader{
 		ctx:     ctx,

@@ -23,7 +23,7 @@ func (c *Client) M4A(ctx context.Context, id string) (*M4A, error) {
 	if err != nil {
 		return nil, wrap(err)
 	}
-	if v.IsLiveNow || v.Duration <= 0 {
+	if v.Duration <= 0 {
 		return nil, ErrLive
 	}
 	f := pickM4A(v.Formats)
