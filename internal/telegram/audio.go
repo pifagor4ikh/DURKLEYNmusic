@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -127,6 +129,18 @@ func (b *Bot) sendCached(parent context.Context, j job, path string) error {
 	return nil
 }
 
+const blockedMessage = "Бот не может отправлять музыку в этот чат. Попросите администратора проверить права бота и открыта ли тема."
+
+// Причины отказа, которые относятся ко всему чату, а не к одному файлу.
+var chatErrors = regexp.MustCompile(`(?i)not enough rights|no rights to send|chat not found|chat_(write|restricted|admin_required|send_\w+_forbidden)|topic_(closed|deleted)|message thread not found|upgraded to a supergroup|peer_id_invalid`)
+
+// chatBlocked отличает запрет отправки в чат от ошибки одного трека.
+func chatBlocked(err error) bool {
+	var migrated *tg.MigrateError
+	return errors.Is(err, tg.ErrorForbidden) || errors.As(err, &migrated) ||
+		errors.Is(err, tg.ErrorBadRequest) && chatErrors.MatchString(err.Error())
+}
+
 var errExpired = errors.New("устаревшая кнопка")
 
 func (b *Bot) sendSoundCloud(parent context.Context, j job, v music.Candidate, path string) error {
@@ -202,9 +216,10 @@ func upload(ctx context.Context, endpoint string, j job, a audio) (string, error
 	}
 	defer resp.Body.Close()
 	var reply struct {
-		OK         bool
-		Code       int `json:"error_code"`
-		Parameters struct {
+		OK          bool
+		Code        int `json:"error_code"`
+		Description string
+		Parameters  struct {
 			RetryAfter int `json:"retry_after"`
 		}
 		Result struct {
@@ -221,6 +236,9 @@ func upload(ctx context.Context, endpoint string, j job, a audio) (string, error
 	}
 	if reply.Code == http.StatusForbidden {
 		return "", tg.ErrorForbidden
+	}
+	if reply.Code == http.StatusBadRequest {
+		return "", fmt.Errorf("%w, %s", tg.ErrorBadRequest, reply.Description)
 	}
 	if !reply.OK || reply.Result.Audio.FileID == "" {
 		return "", errors.New("Telegram не принял аудио")

@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/snowflake/v2"
@@ -72,21 +74,66 @@ func (g *guild) list() string {
 				name = r.playing
 			}
 		}
-		line := []rune(strings.Join(strings.Fields(name), " "))
-		if len(line) > 80 {
-			line = append(line[:79], '…')
-		}
-		fmt.Fprintf(&out, "%s %s\n", label, string(line))
+		fmt.Fprintf(&out, "%s %s\n", label, shorten(name, 80))
 	}
 	return strings.TrimSpace(out.String())
+}
+
+func shorten(s string, limit int) string {
+	line := []rune(strings.Join(strings.Fields(s), " "))
+	if len(line) > limit {
+		line = append(line[:limit-1], '…')
+	}
+	return string(line)
+}
+
+const (
+	maxMissed   = 3
+	missedTTL   = time.Hour
+	maxResponse = 2000 // лимит сообщения Discord
+)
+
+// missed — трек из очереди, который не удалось включить.
+type missed struct {
+	query, reason string
+	at            time.Time
+}
+
+// miss вызывается под Bot.mu.
+func (b *Bot) miss(id snowflake.ID, query, reason string) {
+	if b.missed == nil {
+		b.missed = map[snowflake.ID][]missed{}
+	}
+	now := time.Now()
+	for guild, list := range b.missed {
+		if now.Sub(list[len(list)-1].at) > missedTTL {
+			delete(b.missed, guild)
+		}
+	}
+	list := append(b.missed[id], missed{shorten(query, 80), reason, now})
+	b.missed[id] = slices.Clone(list[max(0, len(list)-maxMissed):])
+}
+
+// queueText вызывается под Bot.mu. Новые пропуски идут первыми.
+func (b *Bot) queueText(id snowflake.ID) string {
+	text := b.guilds[id].list()
+	header := "\n\nНе удалось включить:"
+	for _, m := range slices.Backward(b.missed[id]) {
+		line := fmt.Sprintf("%s\n%s — %s", header, m.query, m.reason)
+		if time.Since(m.at) > missedTTL || len(utf16.Encode([]rune(text+line))) > maxResponse {
+			break
+		}
+		text += line
+		header = ""
+	}
+	return text
 }
 
 func (b *Bot) control(id, user snowflake.ID, cmd, query string) string {
 	state, ok := b.client.Caches.VoiceState(id, user)
 	b.mu.Lock()
-	g := b.guilds[id]
 	if cmd == commands.Queue {
-		text := g.list()
+		text := b.queueText(id)
 		b.mu.Unlock()
 		return text
 	}
@@ -183,6 +230,7 @@ func (b *Bot) run(id snowflake.ID, g *guild) {
 		if len(g.items) > 0 && g.items[0] == r {
 			if msg != "" && r.reply == nil {
 				slog.Warn("трек из очереди пропущен", "сервер", id, "причина", msg)
+				b.miss(id, r.query, msg)
 			}
 			r.respond(msg)
 			g.skip()

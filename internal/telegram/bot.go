@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -139,12 +140,19 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		return
 	}
 	m := u.Message
-	if m == nil || m.Text == "" || m.From == nil || m.From.IsBot {
+	if m == nil || m.Text == "" || m.From == nil {
+		return
+	}
+	// Анонимный администратор пишет через служебного бота от имени чата.
+	sender := m.From.ID
+	if m.SenderChat != nil {
+		sender = m.SenderChat.ID
+	} else if m.From.IsBot {
 		return
 	}
 	j := job{chat: m.Chat.ID, thread: topic(m), query: strings.TrimSpace(m.Text)}
 	if strings.HasPrefix(j.query, "/") {
-		cmd, arg, _ := strings.Cut(j.query, " ")
+		cmd, arg := cutSpace(j.query)
 		cmd, name, addressed := strings.Cut(cmd, "@")
 		if addressed && !strings.EqualFold(name, b.username) {
 			return
@@ -171,16 +179,23 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		if !j.findAlbum && command.Name != commands.Search {
 			return
 		}
-		j.query = strings.TrimSpace(arg)
+		j.query = arg
 	} else if m.Chat.Type != "private" {
 		return
 	}
-	if prefix, name, ok := strings.Cut(j.query, " "); !j.findAlbum && ok && strings.EqualFold(prefix, "альбом") {
+	if prefix, name := cutSpace(j.query); !j.findAlbum && name != "" && strings.EqualFold(prefix, "альбом") {
 		j.findAlbum = true
-		j.query = strings.TrimSpace(name)
+		j.query = name
 	}
 	queue := b.queue
-	if id, ok := youtube.PlaylistID(j.query); ok {
+	if id, ok := youtube.PlaylistID(j.query); ok && youtube.IsMix(id) {
+		video, ok := youtube.VideoID(j.query)
+		if !ok {
+			b.reply(ctx, j, "Миксы YouTube не поддерживаются. Отправьте ссылку на видео или обычный плейлист.")
+			return
+		}
+		j.id, j.query, j.findAlbum = video, "", false
+	} else if ok {
 		j.list = id
 		j.query = ""
 		queue = b.albums
@@ -188,13 +203,21 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		b.reply(ctx, j, commands.HelpText(commands.Telegram))
 		return
 	}
-	if !b.limits.Allow(uint64(m.From.ID)) {
+	if !b.limits.Allow(uint64(sender)) {
 		b.reply(ctx, j, music.UserLimitMessage)
 		return
 	}
 	if msg := enqueue(queue, j); msg != "" {
 		b.reply(ctx, j, msg)
 	}
+}
+
+// cutSpace отделяет первое слово по любому пробельному символу.
+func cutSpace(s string) (word, rest string) {
+	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+		return s[:i], strings.TrimSpace(s[i:])
+	}
+	return s, ""
 }
 
 // Вне тем форума Telegram заполняет message_thread_id у ответов на сообщения,
@@ -361,6 +384,8 @@ func (b *Bot) process(parent context.Context, j job) *retry {
 	switch {
 	case limited != nil:
 		msg = telegramLimited
+	case chatBlocked(err):
+		msg = blockedMessage
 	case errors.Is(err, music.ErrBusy):
 		msg = "Сейчас загружаются другие треки. Повторите поиск позже."
 	case j.findAlbum && youtube.IsLimited(err):
