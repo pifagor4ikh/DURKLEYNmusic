@@ -196,6 +196,26 @@ func TestSkipBeforeWorkerStarts(t *testing.T) {
 	}
 }
 
+func TestLimitOnlyBlocksPlay(t *testing.T) {
+	b, c, _ := testBot(t)
+	b.control(1, 2, "play", "первый")
+	receive(t, c.streams)
+	for range 9 {
+		if !strings.Contains(b.control(1, 2, "play", "далее"), "Добавил") {
+			t.Fatal("раннее ограничение")
+		}
+	}
+	if b.control(1, 2, "play", "лишний") != music.UserLimitMessage {
+		t.Fatal("запрос сверх лимита")
+	}
+	if !strings.Contains(b.control(1, 2, "queue", ""), "первый") ||
+		!strings.Contains(b.control(1, 2, "skip", ""), "Пропустил") ||
+		!strings.Contains(b.control(1, 2, "stop", ""), "Остановил") {
+		t.Fatal("лимит блокирует управление")
+	}
+	receive(t, c.closed)
+}
+
 func TestIndependentQueues(t *testing.T) {
 	b := &Bot{guilds: map[snowflake.ID]*guild{1: {channel: 3}, 2: {channel: 4}}}
 	for range 14 {

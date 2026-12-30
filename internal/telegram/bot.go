@@ -3,17 +3,20 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -28,18 +31,24 @@ type Bot struct {
 	api           *tg.Bot
 	username      string
 	queue         chan job
-	search        func(context.Context, string) ([]result, error)
-	source        func(context.Context, string) (audio, error)
+	search        func(context.Context, *youtube.Client, string) ([]result, error)
+	source        func(context.Context, *youtube.Client, string) (audio, error)
 	endpoint, dir string
-	pauseUntil    time.Time
+	sources       *music.Sources
+	limits        music.UserLimits
+	scSearch      func(context.Context, string) (music.Candidate, error)
+	recent        [128]music.Candidate
+	next          int
 }
 
-func New(token string, client *youtube.Client, admin info.Admin) (*Bot, error) {
+func New(token string, sources *music.Sources, admin info.Admin) (*Bot, error) {
 	b := &Bot{
 		admin:    admin,
 		queue:    make(chan job, 12),
 		search:   search,
-		source:   func(ctx context.Context, id string) (audio, error) { return openAudio(ctx, client, id) },
+		source:   openAudio,
+		sources:  sources,
+		scSearch: music.SearchSoundCloud,
 		endpoint: "https://api.telegram.org",
 	}
 	api, err := tg.New(token,
@@ -94,12 +103,18 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		m := q.Message.Message
 		answer := "Кнопка недоступна."
 		id, ok := strings.CutPrefix(q.Data, "track:")
-		if ok && videoID.MatchString(id) && m != nil && hasButton(m, q.Data) {
-			select {
-			case b.queue <- job{chat: m.Chat.ID, thread: m.MessageThreadID, id: id}:
-				answer = "Отправлю трек."
-			default:
-				answer = busy
+		if ok && (videoID.MatchString(id) || scID.MatchString(id)) && m != nil {
+			if title := buttonTitle(m, q.Data); title != "" {
+				if !b.limits.Allow(uint64(q.From.ID)) {
+					answer = music.UserLimitMessage
+				} else {
+					select {
+					case b.queue <- job{chat: m.Chat.ID, thread: m.MessageThreadID, id: id, query: title}:
+						answer = "Отправлю трек."
+					default:
+						answer = busy
+					}
+				}
 			}
 		}
 		_, _ = api.AnswerCallbackQuery(ctx, &tg.AnswerCallbackQueryParams{CallbackQueryID: q.ID, Text: answer})
@@ -141,6 +156,10 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		b.reply(ctx, j, "Введите /search и название трека (до 200 символов). В личном чате можно просто написать название.\n/about — репозиторий и авторы.\n/status — статистика для администратора.", nil)
 		return
 	}
+	if !b.limits.Allow(uint64(m.From.ID)) {
+		b.reply(ctx, j, music.UserLimitMessage, nil)
+		return
+	}
 	select {
 	case b.queue <- j:
 	default:
@@ -150,18 +169,21 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 
 const busy = "Очередь заполнена. Попробуйте позже."
 
-func hasButton(m *models.Message, data string) bool {
+var scID = regexp.MustCompile("^sc_[0-9a-f]{32}$")
+
+func buttonTitle(m *models.Message, data string) string {
 	if m.ReplyMarkup == nil {
-		return false
+		return ""
 	}
 	for _, row := range m.ReplyMarkup.InlineKeyboard {
 		for _, button := range row {
 			if button.CallbackData == data {
-				return true
+				_, title, _ := strings.Cut(button.Text, " · ")
+				return title
 			}
 		}
 	}
-	return false
+	return ""
 }
 
 func (b *Bot) reply(ctx context.Context, j job, text string, keyboard *models.InlineKeyboardMarkup) {
@@ -188,10 +210,9 @@ func (b *Bot) process(parent context.Context, j job) {
 	msg := "Не удалось отправить трек. Попробуйте другой результат."
 	switch {
 	case youtube.IsLimited(err):
-		if !b.paused() {
-			b.pauseUntil = time.Now().Add(time.Minute)
-		}
-		msg = "YouTube ограничил запросы. Попробуйте через минуту."
+		msg = "YouTube ограничил запросы. В SoundCloud не удалось найти или загрузить трек."
+	case errors.Is(err, errExpired):
+		msg = "Срок действия кнопки истёк. Повторите поиск."
 	case j.id == "":
 		msg = "Поиск временно недоступен. Попробуйте позже."
 	case errors.Is(err, tooLarge):
@@ -204,28 +225,49 @@ func (b *Bot) process(parent context.Context, j job) {
 	b.reply(replyCtx, j, msg, nil)
 }
 
-func (b *Bot) paused() bool { return time.Now().Before(b.pauseUntil) }
-
 func (b *Bot) execute(ctx context.Context, j job) error {
 	if j.id != "" {
 		return b.send(ctx, j)
 	}
-	if b.paused() {
-		return youtube.ErrLimited
+	return b.sources.Do(ctx, func(c *youtube.Client) error {
+		results, err := b.search(ctx, c, j.query)
+		if err == nil {
+			b.buttons(ctx, j, "Выберите трек", results)
+		}
+		return err
+	}, func() error { return b.offer(ctx, j) })
+}
+
+func soundID(v music.Candidate) string {
+	sum := sha256.Sum256([]byte(v.URL))
+	return fmt.Sprintf("sc_%x", sum[:16])
+}
+
+// Адрес длиннее лимита callback_data. Храним последние варианты в очереди Telegram.
+func (b *Bot) offer(ctx context.Context, j job) error {
+	if j.query == "" {
+		return music.ErrNoTitle
 	}
-	results, err := b.search(ctx, j.query)
+	v, err := b.scSearch(ctx, j.query)
 	if err != nil {
 		return err
 	}
+	b.recent[b.next] = v
+	b.next = (b.next + 1) % len(b.recent)
+	seconds := int(v.Duration)
+	b.buttons(ctx, j, "YouTube ограничил запросы. Нашёл в SoundCloud", []result{{soundID(v), v.Title, fmt.Sprintf("%d:%02d", seconds/60, seconds%60)}})
+	return nil
+}
+
+func (b *Bot) buttons(ctx context.Context, j job, message string, results []result) {
 	if len(results) == 0 {
 		b.reply(ctx, j, "Треки не найдены. Уточните название.", nil)
-		return nil
+		return
 	}
 	keyboard := &models.InlineKeyboardMarkup{}
 	for _, r := range results {
 		button := models.InlineKeyboardButton{Text: r.Duration + " · " + r.Title, CallbackData: "track:" + r.ID}
 		keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, []models.InlineKeyboardButton{button})
 	}
-	b.reply(ctx, j, "Выберите трек", keyboard)
-	return nil
+	b.reply(ctx, j, message, keyboard)
 }

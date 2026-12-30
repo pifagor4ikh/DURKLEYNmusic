@@ -11,67 +11,70 @@ import (
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
-type sources struct{ yt *youtube.Client }
+var ErrNoTitle = errors.New("неизвестно название трека")
 
-func (s *sources) fetch(ctx context.Context, q string, link bool, bitrate int, out *boundedFile) (metadata, error) {
-	target, title := q, ""
-	var err error
-	if !link {
-		var result youtube.Result
-		result, err = s.yt.Search(ctx, q)
-		target, title = result.Link, result.Title
+func (s *Sources) fetch(ctx context.Context, q string, link bool, bitrate int, out *boundedFile) (metadata, error) {
+	var m metadata
+	title := q
+	if link {
+		title = ""
 	}
-	if err == nil {
-		var t *youtube.Track
-		t, err = s.yt.Track(ctx, target, bitrate)
-		if t != nil {
-			title = t.Title
-			if err = out.reset(); err != nil {
-				return metadata{}, err
-			}
-			if _, err = io.Copy(out, t.Open(ctx)); err == nil {
-				var checked metadata
-				checked, err = out.check(ctx, title, t.Duration)
-				if err == nil {
-					return checked, nil
+	sc := func() error {
+		if title == "" {
+			return ErrNoTitle
+		}
+		var err error
+		m, err = external(ctx, "scsearch5:"+title, true, bitrate, out)
+		return err
+	}
+	err := s.Do(ctx, func(client *youtube.Client) error {
+		target := q
+		var err error
+		if !link {
+			result, searchErr := client.Search(ctx, q)
+			target, err = result.Link, searchErr
+		}
+		if err == nil {
+			var t *youtube.Track
+			t, err = client.Track(ctx, target, bitrate)
+			if err == nil {
+				if link {
+					title = t.Title
+				}
+				if err = out.reset(); err != nil {
+					return err
+				}
+				if _, err = io.Copy(out, t.Open(ctx)); err == nil {
+					m, err = out.check(ctx, t.Title, t.Duration)
 				}
 			}
 		}
-	}
-	if ctx.Err() != nil {
-		return metadata{}, ctx.Err()
-	}
-	if errors.Is(err, youtube.ErrLive) || errors.Is(err, errSize) {
-		return metadata{}, err
-	}
-	// При лимите не обращаемся к YouTube повторно.
-	if !errors.Is(err, youtube.ErrLimited) {
-		if target == "" {
-			target = "ytsearch1:" + q
+		if err == nil || youtube.IsLimited(err) || errors.Is(err, youtube.ErrLive) || errors.Is(err, errSize) || ctx.Err() != nil {
+			return err
 		}
-		m, fallbackErr := external(ctx, target, false, bitrate, out)
-		if fallbackErr == nil {
-			return m, nil
+		if !client.Authenticated() {
+			if target == "" {
+				target = "ytsearch1:" + q
+			}
+			var fallbackErr error
+			m, fallbackErr = external(ctx, target, false, bitrate, out)
+			if fallbackErr == nil {
+				return nil
+			}
+			if link && m.Title != "" {
+				title = m.Title
+			}
+			err = errors.Join(err, fallbackErr)
+			if youtube.IsLimited(err) || ctx.Err() != nil {
+				return err
+			}
 		}
-		if m.Title != "" {
-			title = m.Title
+		if scErr := sc(); scErr != nil {
+			return errors.Join(err, scErr)
 		}
-		err = errors.Join(err, fallbackErr)
-	}
-	if link && title == "" {
-		return metadata{}, err
-	}
-	if link {
-		q = title
-	}
-	if ctx.Err() != nil {
-		return metadata{}, ctx.Err()
-	}
-	m, scErr := external(ctx, "scsearch5:"+q, true, bitrate, out)
-	if scErr != nil {
-		return metadata{}, errors.Join(err, scErr)
-	}
-	return m, nil
+		return nil
+	}, sc)
+	return m, err
 }
 
 func (f *boundedFile) reset() error {

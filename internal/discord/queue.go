@@ -11,6 +11,7 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/player"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
@@ -90,6 +91,10 @@ func (b *Bot) control(id, user snowflake.ID, cmd, query string) string {
 	if !ok || state.ChannelID == nil {
 		b.mu.Unlock()
 		return "Сначала зайди в голосовой канал."
+	}
+	if cmd == "play" && !b.limits.Allow(uint64(user)) {
+		b.mu.Unlock()
+		return music.UserLimitMessage
 	}
 	text, wait := b.command(id, *state.ChannelID, cmd, query)
 	b.mu.Unlock()

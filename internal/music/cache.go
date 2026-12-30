@@ -42,14 +42,14 @@ type Library struct {
 	fetch download
 }
 
-func New(dir string, limit int64) (*Library, error) {
+func New(dir string, limit int64, sources *Sources) (*Library, error) {
 	if limit <= headerSize {
 		return nil, errSize
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	l := &Library{dir, limit, make(chan struct{}, 1), (&sources{yt: youtube.New()}).fetch}
+	l := &Library{dir, limit, make(chan struct{}, 1), sources.fetch}
 	if err := l.trim(0); err != nil {
 		return nil, err
 	}

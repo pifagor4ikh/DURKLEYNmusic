@@ -16,7 +16,6 @@ import (
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/telegram"
-	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
 func main() {
@@ -39,8 +38,9 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	sources := music.NewSources(os.Getenv("YOUTUBE_COOKIES"))
 	if token != "" {
-		library, err := music.New(".cache/music", 512<<20)
+		library, err := music.New(".cache/music", 512<<20, sources)
 		if err != nil {
 			return err
 		}
@@ -67,7 +67,7 @@ func run() error {
 		if err != nil {
 			return errors.New("TELEGRAM_ADMIN_ID должен быть положительным числовым ID")
 		}
-		b, err := telegram.New(tgToken, youtube.New(), admin)
+		b, err := telegram.New(tgToken, sources, admin)
 		if err != nil {
 			return err
 		}
