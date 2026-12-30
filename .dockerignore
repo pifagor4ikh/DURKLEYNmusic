@@ -1,0 +1,15 @@
+# Секреты
+**/.env
+**/.env.*
+**/cookies.txt
+
+# Временные файлы
+.tmp/
+
+# Не нужно для сборки
+.git/
+.github/
+.gitignore
+.dockerignore
+Dockerfile
+*.md
