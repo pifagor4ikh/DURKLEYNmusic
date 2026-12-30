@@ -42,7 +42,7 @@ func checkPlaylistFiles(t *testing.T, byName bool) {
 		}
 		switch filepath.Base(r.URL.Path) {
 		case "sendMessage":
-			if keyboard := r.FormValue("reply_markup"); keyboard != "" {
+			if keyboard := r.FormValue("reply_markup"); keyboard != "" && !strings.Contains(keyboard, stopPrefix) {
 				buttons <- keyboard
 			} else {
 				calls <- r.FormValue("text")
@@ -121,12 +121,12 @@ func checkPlaylistFiles(t *testing.T, byName bool) {
 			t.Fatal(button)
 		}
 		q := &models.CallbackQuery{Data: "album:OLAK5uy_1234567890", From: *m.From, Message: models.MaybeInaccessibleMessage{Message: m}}
-		b.selectButton(q)
+		b.selectButton(ctx, q)
 		if len(b.albums) != 0 {
 			t.Fatal("принят посторонний альбом")
 		}
 		q.Data = button.CallbackData
-		b.selectButton(q)
+		b.selectButton(ctx, q)
 	}
 	if len(b.albums) != 1 || len(b.queue) != 0 {
 		t.Fatal("плейлист попал в обычный поиск")

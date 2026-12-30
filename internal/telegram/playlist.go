@@ -21,6 +21,9 @@ type album struct {
 	ids                  []string
 	sent, skipped, large int
 	waiting, blocked     bool
+	message              int             // сообщение с кнопкой остановки
+	ctx                  context.Context // отменяется кнопкой или при выходе
+	cancel               context.CancelFunc
 }
 
 // Один обработчик на все загрузки. Пока между файлами идёт пауза,
@@ -55,10 +58,18 @@ func (b *Bot) work(ctx context.Context) {
 		release.End()
 	}
 	var next <-chan time.Time
+	end := func() {
+		current.finish(ctx, b)
+		b.forget(current.job.run)
+		release.End()
+		current, next = nil, nil
+	}
 	for ctx.Err() == nil {
 		albums := b.albums
+		var stopped <-chan struct{}
 		if current != nil {
 			albums = nil
+			stopped = current.ctx.Done()
 		}
 		var wake <-chan time.Time
 		if len(delayed) > 0 {
@@ -78,17 +89,21 @@ func (b *Bot) work(ctx context.Context) {
 			if current != nil {
 				next = time.After(current.interval())
 			} else {
+				b.forget(j.run)
 				release.End()
 			}
+		case <-stopped:
+			if ctx.Err() != nil {
+				return
+			}
+			end()
 		case <-next:
 			next = nil
 			if len(current.ids) == 0 {
-				current.finish(ctx, b)
-				release.End()
-				current = nil
+				end()
 				continue
 			}
-			delay := current.step(ctx, b)
+			delay := current.step(current.ctx, b)
 			next = time.After(delay)
 		}
 	}
@@ -103,12 +118,16 @@ func (a *album) interval() time.Duration {
 
 func (b *Bot) openAlbum(parent context.Context, j job) *album {
 	a := &album{job: j}
-	err := b.sources.Do(parent, time.Minute, func(ctx context.Context, c *youtube.Client) error {
+	a.ctx, a.cancel = context.WithCancel(parent)
+	if j.run != nil {
+		context.AfterFunc(j.run.ctx, a.cancel)
+	}
+	err := b.sources.Do(a.ctx, time.Minute, func(ctx context.Context, c *youtube.Client) error {
 		var err error
 		a.ids, err = b.playlist(ctx, c, j.list)
 		return err
 	}, func(context.Context) error { return youtube.ErrLimited })
-	if parent.Err() != nil {
+	if a.ctx.Err() != nil {
 		return nil
 	}
 	switch {
@@ -119,9 +138,17 @@ func (b *Bot) openAlbum(parent context.Context, j job) *album {
 	case err != nil || len(a.ids) == 0:
 		b.notice(parent, j, "Не удалось открыть плейлист. Проверьте ссылку и доступ к нему.")
 	default:
-		b.notice(parent, j, fmt.Sprintf("Треков в плейлисте — %d. Отправлю каждый отдельным файлом.", len(a.ids)))
+		text := fmt.Sprintf("Треков в плейлисте — %d. Отправлю каждый отдельным файлом.", len(a.ids))
+		if len(a.ids) > maxPlaylist {
+			text = fmt.Sprintf("Треков в плейлисте — %d. Отправлю первые %d отдельными файлами.", len(a.ids), maxPlaylist)
+			a.ids = slices.Clone(a.ids[:maxPlaylist])
+		}
+		ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+		defer cancel()
+		a.message = b.announce(ctx, j, text)
 		return a
 	}
+	a.cancel()
 	return nil
 }
 
@@ -147,6 +174,9 @@ func (a *album) step(parent context.Context, b *Bot) time.Duration {
 		}
 	}()
 	err := b.send(parent, j)
+	if err != nil && parent.Err() != nil {
+		return 0
+	}
 	var limited *tg.TooManyRequestsError
 	switch {
 	case err == nil:
@@ -180,9 +210,20 @@ func (a *album) step(parent context.Context, b *Bot) time.Duration {
 }
 
 func (a *album) finish(ctx context.Context, b *Bot) {
+	a.progress.clear()
+	stopped := a.ctx.Err() != nil
+	a.cancel()
+	if a.message != 0 {
+		editCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		_, _ = b.api.EditMessageReplyMarkup(editCtx, &tg.EditMessageReplyMarkupParams{ChatID: a.job.chat, MessageID: a.message})
+		cancel()
+	}
 	text := fmt.Sprintf("Отправлено — %d. Слишком большие файлы — %d. Другие пропуски — %d.", a.sent, a.large, a.skipped)
 	if a.blocked {
 		text = blockedMessage + "\n" + text
+	}
+	if stopped {
+		text = "Плейлист остановлен.\n" + text
 	}
 	b.notice(ctx, a.job, text)
 }
