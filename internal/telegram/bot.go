@@ -234,7 +234,7 @@ func (b *Bot) process(parent context.Context, j job) {
 	case j.id == "":
 		msg = "Поиск временно недоступен. Попробуйте позже."
 	case errors.Is(err, tooLarge):
-		msg = "Файл больше 50 МиБ. Если это альбом, пришлите ссылку на плейлист YouTube с list=, и я отправлю треки по отдельности."
+		msg = "Запись слишком большая. Выберите более короткую версию."
 	case errors.Is(err, youtube.ErrNoAudio), errors.Is(err, youtube.ErrLive):
 		msg = "У трека нет готовой дорожки M4A. Выберите другой результат."
 	}

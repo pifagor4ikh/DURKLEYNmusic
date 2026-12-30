@@ -72,7 +72,7 @@ func TestPlaylistFiles(t *testing.T) {
 	b.source = func(_ context.Context, _ *youtube.Client, id string) (audio, error) {
 		switch id {
 		case "large000000":
-			return audio{size: 51 << 20}, nil
+			return audio{duration: 3600, size: maxSourceSize + 1}, nil
 		case "unavailable":
 			return audio{}, youtube.ErrNoAudio
 		}

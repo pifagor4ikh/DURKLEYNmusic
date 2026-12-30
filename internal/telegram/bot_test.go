@@ -157,7 +157,9 @@ func TestExpiredFileID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &Bot{sources: music.NewSources(""), api: api, dir: t.TempDir(), source: func(context.Context, *youtube.Client, string) (audio, error) { return audio{size: 51 << 20}, nil }}
+	b := &Bot{sources: music.NewSources(""), api: api, dir: t.TempDir(), source: func(context.Context, *youtube.Client, string) (audio, error) {
+		return audio{duration: 3600, size: maxSourceSize + 1}, nil
+	}}
 	j := job{chat: 1, id: "abcdefghijk"}
 	if err := os.WriteFile(filepath.Join(b.dir, j.id+".id"), []byte("old"), 0600); err != nil {
 		t.Fatal(err)
