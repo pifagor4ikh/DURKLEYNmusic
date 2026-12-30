@@ -6,7 +6,7 @@ COPY main.go ./
 COPY internal/ ./internal/
 RUN CGO_ENABLED=0 go build -trimpath -o /durkleynmusic .
 
-FROM alpine:3.23
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates ffmpeg yt-dlp \
     && adduser -D -u 10001 bot
 WORKDIR /app
