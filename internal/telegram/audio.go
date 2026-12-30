@@ -16,6 +16,7 @@ import (
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -59,13 +60,46 @@ func (b *Bot) send(ctx context.Context, j job) error {
 			return err
 		}
 	}
-	if b.paused() {
-		return youtube.ErrLimited
+	if scID.MatchString(j.id) {
+		for _, v := range b.recent {
+			if v.URL != "" && soundID(v) == j.id {
+				return b.sendSoundCloud(ctx, j, v, path)
+			}
+		}
+		return errExpired
 	}
-	a, err := b.source(ctx, j.id)
+	return b.sources.Do(ctx, func(c *youtube.Client) error {
+		a, err := b.source(ctx, c, j.id)
+		if err != nil {
+			return err
+		}
+		return b.saveUpload(ctx, j, a, path)
+	}, func() error { return b.offer(ctx, j) })
+}
+
+var errExpired = errors.New("устаревшая кнопка")
+
+func (b *Bot) sendSoundCloud(ctx context.Context, j job, v music.Candidate, path string) error {
+	f, err := os.CreateTemp(b.dir, "sc-*.part")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	var size int64
+	err = b.sources.Do(ctx, nil, func() error {
+		var downloadErr error
+		size, downloadErr = music.SoundCloudMP3(ctx, v, f, 50<<20)
+		return downloadErr
+	})
+	if err != nil {
+		return err
+	}
+	title, artist := metadata(v.Title, "")
+	return b.saveUpload(ctx, j, audio{title, artist, int(v.Duration), size, f}, path)
+}
+
+func (b *Bot) saveUpload(ctx context.Context, j job, a audio, path string) error {
 	if a.size > 50<<20 {
 		return tooLarge
 	}
@@ -80,7 +114,7 @@ func (b *Bot) send(ctx context.Context, j job) error {
 }
 
 // В go-telegram/bot v1.33.0 отправка файла собирает весь запрос в памяти.
-// Храним только поля формы и границы, между ними читаем M4A по частям.
+// Храним только поля формы и границы, между ними читаем звук по частям.
 func upload(ctx context.Context, endpoint string, j job, a audio) (string, error) {
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)
@@ -91,7 +125,11 @@ func upload(ctx context.Context, endpoint string, j job, a audio) (string, error
 	form.WriteField("title", a.title)
 	form.WriteField("performer", a.performer)
 	form.WriteField("duration", strconv.Itoa(a.duration))
-	if _, err := form.CreateFormFile("audio", j.id+".m4a"); err != nil {
+	ext := ".m4a"
+	if scID.MatchString(j.id) {
+		ext = ".mp3"
+	}
+	if _, err := form.CreateFormFile("audio", j.id+ext); err != nil {
 		return "", err
 	}
 	split := buf.Len()

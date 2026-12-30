@@ -66,6 +66,9 @@ func (r *rangeReader) fetch() error {
 		if retry, err = r.fetchOnce(); err == nil {
 			return nil
 		}
+		if r.http.Jar != nil {
+			return err
+		}
 		if err == statusError(http.StatusForbidden) && r.refreshes < maxRefreshes {
 			r.refreshes++
 			slog.Warn("YouTube перестал отдавать звук, беру новую ссылку", "позиция", r.pos, "размер", r.size)
