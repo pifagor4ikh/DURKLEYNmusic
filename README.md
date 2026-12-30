@@ -9,14 +9,13 @@
 
 ## Стек
 
-Python. Для него есть всё нужное:
+Go: бот будет работать на сервере, поэтому главное — тратить мало памяти.
 
-- [discord.py](https://github.com/Rapptz/discord.py) — Discord и голосовые каналы;
-- [aiogram](https://github.com/aiogram/aiogram) — Telegram;
-- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — поиск и загрузка треков;
+- [disgo](https://github.com/disgoorg/disgo) и [godave](https://github.com/disgoorg/godave) — Discord и голосовые каналы;
+- [go-telegram/bot](https://github.com/go-telegram/bot) — Telegram;
+- [kkdai/youtube](https://github.com/kkdai/youtube) — загрузка треков с YouTube;
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — запасной вариант, если основной способ сломается;
 - [FFmpeg](https://ffmpeg.org) — обработка звука.
-
-Go и Rust быстрее, но здесь скорость упирается в сеть и FFmpeg, а yt-dlp написан на Python и подключается напрямую.
 
 ## Лицензия
 
