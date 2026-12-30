@@ -17,6 +17,9 @@ func TestSharedCommands(t *testing.T) {
 		if !ok {
 			t.Fatal("нет ответа /about")
 		}
+		if !strings.Contains(text, "© 2026–2027 DURKLEYNmusic") {
+			t.Fatal("в /about нет годов проекта")
+		}
 		for _, link := range []string{repository, "https://github.com/endercodezz", "https://github.com/pifagor4ikh", repository + "/blob/main/LICENSE"} {
 			fragment := "](<" + link + ">)"
 			if p == Telegram {

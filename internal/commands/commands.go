@@ -100,5 +100,6 @@ func about(p Platform, _ info.Admin, _ uint64) string {
 	return "🎵 " + fmt.Sprintf(bold, href("DURKLEYNmusic", repository)) +
 		"\nМузыкальный бот для Discord и Telegram\n\n" +
 		fmt.Sprintf(bold, "Авторы") + "  " + href("pifagor4ikh", "https://github.com/pifagor4ikh") + " и " + href("endercodezz", "https://github.com/endercodezz") +
-		"\n" + href("Репозиторий на GitHub", repository) + "  ·  " + href("Лицензия MIT", repository+"/blob/main/LICENSE")
+		"\n" + href("Репозиторий на GitHub", repository) + "  ·  " + href("Лицензия MIT", repository+"/blob/main/LICENSE") +
+		"\n\n© 2026–2027 DURKLEYNmusic"
 }
