@@ -100,6 +100,9 @@ func (r *rangeReader) fetchOnce() (retry bool, err error) {
 		return true, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return false, ErrLimited
+	}
 	if resp.StatusCode != http.StatusPartialContent {
 		// При отказе и лимите не повторяем: повторы могут продлить блокировку.
 		return resp.StatusCode >= 500, statusError(resp.StatusCode)

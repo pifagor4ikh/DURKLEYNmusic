@@ -31,7 +31,13 @@ func New(open func(context.Context) io.Reader, onEnd func(error)) *Stream {
 		cancel: cancel,
 		onEnd:  onEnd,
 	}
-	go s.read(ctx, webm.NewReader(open(ctx)))
+	r := open(ctx)
+	go func() {
+		if closer, ok := r.(io.Closer); ok {
+			defer closer.Close()
+		}
+		s.read(ctx, webm.NewReader(r))
+	}()
 	return s
 }
 
