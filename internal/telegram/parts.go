@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 const (
 	maxAudioSize  = 50 << 20
 	maxSourceSize = 512 << 20
+	tempPrefix    = "durkleyn-telegram-"
 )
 
 func audioExtension(j job) string {
@@ -35,6 +37,7 @@ type delivery struct {
 type partFile struct {
 	path, title, performer string
 	size                   int64
+	duration               int
 }
 
 func (d *delivery) clear() {
@@ -44,20 +47,15 @@ func (d *delivery) clear() {
 	*d = delivery{}
 }
 
-func sendParts(ctx context.Context, endpoint string, j job, a audio) (string, error) {
+func sendParts(ctx context.Context, endpoint string, j job) (string, error) {
 	d := j.delivery
-	if d.dir == "" {
-		if err := d.split(ctx, j, a); err != nil {
-			return "", err
-		}
-	}
 	for len(d.ids) < len(d.parts) {
 		part := d.parts[len(d.ids)]
 		f, err := os.Open(part.path)
 		if err != nil {
 			return "", err
 		}
-		id, err := upload(ctx, endpoint, j, audio{title: part.title, performer: part.performer, size: part.size, data: f})
+		id, err := upload(ctx, endpoint, j, audio{title: part.title, performer: part.performer, duration: part.duration, size: part.size, data: f})
 		f.Close()
 		if err != nil {
 			return "", err
@@ -68,18 +66,47 @@ func sendParts(ctx context.Context, endpoint string, j job, a audio) (string, er
 	return strings.Join(d.ids, "\n"), nil
 }
 
+// prepare сохраняет звук на диск, чтобы повторить отправку без новой загрузки.
+func (d *delivery) prepare(ctx context.Context, j job, a audio) error {
+	if a.size > maxAudioSize {
+		return d.split(ctx, j, a)
+	}
+	if err := d.mkdir(); err != nil {
+		return err
+	}
+	path := filepath.Join(d.dir, "audio"+audioExtension(j))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, io.LimitReader(a.data, a.size))
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if n != a.size {
+		return io.ErrUnexpectedEOF
+	}
+	d.parts = []partFile{{path: path, title: a.title, performer: a.performer, size: n, duration: a.duration}}
+	return nil
+}
+
+func (d *delivery) mkdir() error {
+	if err := os.MkdirAll(".tmp", 0700); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(".tmp", tempPrefix+"*")
+	d.dir = dir
+	return err
+}
+
 func (d *delivery) split(ctx context.Context, j job, a audio) error {
 	if a.size > maxSourceSize || a.duration <= 0 {
 		return tooLarge
 	}
-	if err := os.MkdirAll(".tmp", 0700); err != nil {
+	if err := d.mkdir(); err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp(".tmp", "audio-*")
-	if err != nil {
-		return err
-	}
-	d.dir = dir
+	dir := d.dir
 
 	// Оставляем запас на колебания битрейта и заголовки контейнера.
 	count := (a.size + (40 << 20) - 1) / (40 << 20)

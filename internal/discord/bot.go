@@ -179,6 +179,8 @@ func explain(err error) string {
 			return "YouTube ограничил запросы. Для поиска в SoundCloud укажи название вместо ссылки."
 		}
 		return "YouTube ограничил запросы. В SoundCloud не удалось найти или загрузить трек."
+	case errors.Is(err, music.ErrBusy):
+		return "Сейчас загружаются другие треки. Попробуй позже."
 	case errors.Is(err, youtube.ErrNotFound):
 		return "Трек не найден."
 	case errors.Is(err, youtube.ErrLive):

@@ -71,15 +71,10 @@ func (l *Library) Track(ctx context.Context, raw string, bitrate int) (*Track, e
 		return t, nil
 	}
 	// Повторная проверка после ожидания исключает повторную загрузку.
-	select {
-	case l.slot <- struct{}{}:
-		defer func() { <-l.slot }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
+	if err := acquire(ctx, l.slot); err != nil {
 		return nil, err
 	}
+	defer func() { <-l.slot }()
 	if t, err := cached(path); err == nil {
 		return t, nil
 	}

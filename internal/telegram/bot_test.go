@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tg "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -38,6 +39,9 @@ func TestSearchResults(t *testing.T) {
 func TestSelectionAndResend(t *testing.T) {
 	const id = "abcdefghijk"
 	const payload = "тестовые байты"
+	dir := t.TempDir()
+	t.Chdir(dir)
+	deleted := make(chan string, 4)
 	var keyboard models.InlineKeyboardMarkup
 	buttons := make(chan models.InlineKeyboardMarkup, 1)
 	calls := make(chan string, 8)
@@ -55,6 +59,8 @@ func TestSelectionAndResend(t *testing.T) {
 			}
 			buttons <- markup
 		case "answerCallbackQuery":
+		case "deleteMessage":
+			deleted <- r.FormValue("message_id")
 		case "sendAudio":
 			if r.FormValue("audio") != "" {
 				calls <- r.FormValue("audio")
@@ -84,7 +90,7 @@ func TestSelectionAndResend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &Bot{sources: music.NewSources(""), api: api, queue: make(chan job, 2), dir: t.TempDir(), endpoint: srv.URL}
+	b := &Bot{sources: music.NewSources(""), api: api, queue: make(chan job, 2), dir: dir, endpoint: srv.URL}
 	b.search = func(_ context.Context, _ *youtube.Client, q string) ([]result, error) {
 		if q != "песня" {
 			t.Fatal(q)
@@ -97,7 +103,7 @@ func TestSelectionAndResend(t *testing.T) {
 		}
 		return audio{"Песня", "Группа", 90, int64(len(payload)), strings.NewReader(payload)}, nil
 	}
-	m := &models.Message{Chat: models.Chat{ID: 42, Type: "private"}, From: &models.User{ID: 7}, Text: "песня"}
+	m := &models.Message{ID: 5, Chat: models.Chat{ID: 42, Type: "private"}, From: &models.User{ID: 7}, Text: "песня"}
 	ctx := t.Context()
 	b.handle(ctx, api, &models.Update{Message: m})
 	if len(b.queue) != 1 {
@@ -121,9 +127,21 @@ func TestSelectionAndResend(t *testing.T) {
 		t.Fatal("принят посторонний трек")
 	}
 	q.Data = keyboard.InlineKeyboard[0][0].CallbackData
+	b.queue <- job{}
+	b.queue <- job{}
+	b.handle(ctx, api, &models.Update{CallbackQuery: q})
+	if len(deleted) != 0 {
+		t.Fatal("меню удалено при заполненной очереди")
+	}
+	<-b.queue
+	<-b.queue
+	b.handle(ctx, api, &models.Update{CallbackQuery: q})
 	b.handle(ctx, api, &models.Update{CallbackQuery: q})
 	if len(b.queue) != 1 {
-		t.Fatal("нет выбора")
+		t.Fatal("одно меню должно отправить один трек")
+	}
+	if len(deleted) != 1 || <-deleted != "5" {
+		t.Fatal("меню не удалено")
 	}
 	j := <-b.queue
 	if err := b.execute(ctx, j); err != nil {
@@ -142,7 +160,7 @@ func TestSelectionAndResend(t *testing.T) {
 
 func pause(t *testing.T, s *music.Sources) {
 	t.Helper()
-	if err := s.Do(t.Context(), func(*youtube.Client) error { return youtube.ErrLimited }, func() error { return nil }); err != nil {
+	if err := s.Do(t.Context(), time.Minute, func(context.Context, *youtube.Client) error { return youtube.ErrLimited }, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -184,13 +202,19 @@ func TestMetadata(t *testing.T) {
 
 func TestGroupSearch(t *testing.T) {
 	b := &Bot{username: "MusicBot", queue: make(chan job, 3)}
-	m := &models.Message{Chat: models.Chat{ID: -12, Type: "supergroup"}, From: &models.User{ID: 1}, MessageThreadID: 15}
+	m := &models.Message{Chat: models.Chat{ID: -12, Type: "supergroup"}, From: &models.User{ID: 1}, MessageThreadID: 15, IsTopicMessage: true}
 	for _, s := range []string{"привет", "/search@OtherBot песня", "/search@musicbot название трека"} {
 		m.Text = s
 		b.handle(t.Context(), nil, &models.Update{Message: m})
 	}
 	if len(b.queue) != 1 || <-b.queue != (job{chat: -12, thread: 15, query: "название трека"}) {
 		t.Fatal("неверный разбор команды в группе")
+	}
+	// Ответ на сообщение в группе без тем.
+	m.IsTopicMessage = false
+	b.handle(t.Context(), nil, &models.Update{Message: m})
+	if j := <-b.queue; j.thread != 0 {
+		t.Fatal("ответ на сообщение принят за тему")
 	}
 }
 

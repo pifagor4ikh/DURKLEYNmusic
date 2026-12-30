@@ -19,6 +19,7 @@ import (
 )
 
 func TestPlaylistFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
 	const list = "OLAK5uy0123456789"
 	const first = "abcdefghijk"
 	const last = "12345678901"
@@ -79,7 +80,7 @@ func TestPlaylistFiles(t *testing.T) {
 		}
 		return audio{id, "Группа", 90, int64(len(id)), strings.NewReader(id)}, nil
 	}
-	m := &models.Message{Text: "/search https://music.youtube.com/playlist?list=" + list, Chat: models.Chat{ID: -77, Type: "supergroup"}, MessageThreadID: 42, From: &models.User{ID: 11}}
+	m := &models.Message{Text: "/search https://music.youtube.com/playlist?list=" + list, Chat: models.Chat{ID: -77, Type: "supergroup"}, MessageThreadID: 42, IsTopicMessage: true, From: &models.User{ID: 11}}
 	ctx := t.Context()
 	b.handle(ctx, api, &models.Update{Message: m})
 	if len(b.albums) != 1 || len(b.queue) != 0 {
@@ -117,6 +118,7 @@ func TestPlaylistBackoff(t *testing.T) {
 }
 
 func TestAlbumTelegramPause(t *testing.T) {
+	t.Chdir(t.TempDir())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		fmt.Fprint(w, `{"ok":false,"error_code":429,"parameters":{"retry_after":17}}`)
