@@ -40,4 +40,5 @@
 
 - [x] [Инструкция по установке и настройке](README.md#запуск).
 - [x] [Автозапуск и перезапуск после сбоя через Docker Compose](README.md#автозапуск-через-docker-compose).
+- [x] [Ежедневное обновление Docker из GitHub Releases и откат](README.md#автообновление-docker).
 - [x] [Сборка и тесты в GitHub Actions](.github/workflows/ci.yml).

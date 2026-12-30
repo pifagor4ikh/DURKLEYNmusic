@@ -15,6 +15,7 @@ import (
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/discord"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/telegram"
 )
 
@@ -26,6 +27,13 @@ func main() {
 }
 
 func run() error {
+	if release.ReadyFile != "" {
+		for _, suffix := range []string{"", ".busy", ".pause"} {
+			if err := os.Remove(release.ReadyFile + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
 	if err := loadEnv(".env"); err != nil {
 		return err
 	}
@@ -62,17 +70,26 @@ func run() error {
 		}
 		slog.Info("Discord запущен", "добавить на сервер", b.InviteURL())
 	}
+	var tg *telegram.Bot
 	if tgToken != "" {
 		admin, err := info.ParseAdmin(os.Getenv("TELEGRAM_ADMIN_ID"))
 		if err != nil {
 			return errors.New("TELEGRAM_ADMIN_ID должен быть положительным числовым ID")
 		}
-		b, err := telegram.New(tgToken, sources, admin)
+		tg, err = telegram.New(tgToken, sources, admin)
 		if err != nil {
 			return err
 		}
 		slog.Info("Telegram запущен")
-		b.Start(ctx)
+	}
+	if release.ReadyFile != "" {
+		if err := os.WriteFile(release.ReadyFile, nil, 0600); err != nil {
+			return err
+		}
+		defer os.Remove(release.ReadyFile)
+	}
+	if tg != nil {
+		tg.Start(ctx)
 	} else {
 		<-ctx.Done()
 	}

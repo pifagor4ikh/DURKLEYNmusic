@@ -1,0 +1,14 @@
+services:
+  bot:
+    image: ghcr.io/pifagor4ikh/durkleynmusic:${DURKLEYN_VERSION:?}
+    restart: unless-stopped
+    logging:
+      driver: local
+    env_file: .env
+    volumes:
+      - cache:/app/.cache
+      - data:/app/data
+
+volumes:
+  cache:
+  data:

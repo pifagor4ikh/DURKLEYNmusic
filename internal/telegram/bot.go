@@ -18,6 +18,7 @@ import (
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/commands"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -107,11 +108,9 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 				if !b.limits.Allow(uint64(q.From.ID)) {
 					answer = music.UserLimitMessage
 				} else {
-					select {
-					case b.queue <- job{chat: m.Chat.ID, thread: m.MessageThreadID, id: id, query: title}:
+					answer = enqueue(b.queue, job{chat: m.Chat.ID, thread: m.MessageThreadID, id: id, query: title})
+					if answer == "" {
 						answer = "Отправлю трек."
-					default:
-						answer = busy
 					}
 				}
 			}
@@ -168,10 +167,21 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		b.reply(ctx, j, music.UserLimitMessage, nil)
 		return
 	}
+	if msg := enqueue(queue, j); msg != "" {
+		b.reply(ctx, j, msg, nil)
+	}
+}
+
+func enqueue(queue chan job, j job) string {
+	if !release.Begin() {
+		return release.Updating
+	}
 	select {
 	case queue <- j:
+		return ""
 	default:
-		b.reply(ctx, j, busy, nil)
+		release.End()
+		return busy
 	}
 }
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=Обновление DURKLEYNmusic
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/durkleyn auto
+TimeoutStartSec=45min

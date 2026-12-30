@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tg "github.com/go-telegram/bot"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -32,15 +33,19 @@ func (b *Bot) work(ctx context.Context) {
 			return
 		case j := <-b.queue:
 			b.process(ctx, j)
+			release.End()
 		case j := <-albums:
 			current = b.openAlbum(ctx, j)
 			if current != nil {
 				next = time.After(current.interval())
+			} else {
+				release.End()
 			}
 		case <-next:
 			next = nil
 			if len(current.ids) == 0 {
 				current.finish(ctx, b)
+				release.End()
 				current = nil
 				continue
 			}

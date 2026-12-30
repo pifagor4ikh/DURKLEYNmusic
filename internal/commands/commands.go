@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/info"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 )
 
 type Platform uint8
@@ -108,7 +109,7 @@ func about(p Platform, _ info.Admin, _ uint64) string {
 		bold, link = "<b>%s</b>", `<a href="%[2]s">%[1]s</a>`
 	}
 	href := func(label, url string) string { return fmt.Sprintf(link, label, url) }
-	return "🎵 " + fmt.Sprintf(bold, href("DURKLEYNmusic", repository)) +
+	return "🎵 " + fmt.Sprintf(bold, href("DURKLEYNmusic", repository)) + " v" + release.Version +
 		"\nМузыкальный бот для Discord и Telegram\n\n" +
 		fmt.Sprintf(bold, "Авторы") + "  " + href("pifagor4ikh", "https://github.com/pifagor4ikh") + " и " + href("endercodezz", "https://github.com/endercodezz") +
 		"\n" + href("Репозиторий на GitHub", repository) + "  ·  " + href("Лицензия MIT", repository+"/blob/main/LICENSE") +
