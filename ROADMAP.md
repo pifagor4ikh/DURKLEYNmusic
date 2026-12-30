@@ -9,6 +9,7 @@
 - [ ] Замерена память: в простое и во время игры.
 - [ ] Звук Opus с YouTube идёт в Discord как есть, без перекодирования и FFmpeg. Так делает Golalink.
 - [ ] Проверен [dave-go](https://github.com/thomas-vilte/dave-go) — шифрование голоса на чистом Go. Если работает, библиотека на C++ не нужна. Проект молодой, поэтому libdave остаётся запасным вариантом.
+- [ ] Сравнить с Rust: [innertube-rs](https://github.com/caya8205-2/innertube-rs) сам ищет и загружает с YouTube, без yt-dlp. Если работает не хуже kkdai/youtube, решаем заново, Go или Rust. Проекту несколько месяцев, в деле мы его не проверяли.
 
 Если голос не заработает или YouTube не пустит сервер, пересматриваем стек или источник музыки.
 
@@ -63,6 +64,7 @@
 | [Golalink](https://github.com/Golalink-Devs/Golalink) | Go | GPL 3.0 | Opus без перекодирования, dave-go. Код не копируем |
 | [NodeLink](https://github.com/PerformanC/NodeLink) | TypeScript | GPL 3.0 | Подробно не разбирали. Код не копируем |
 | [crust](https://github.com/rayan6ms/crust) | Rust | MIT или Apache 2.0 | Запасной вариант, если вернёмся к Rust. Пока сырой |
+| [Lavalink-Rust](https://github.com/thinnguyendev/Lavalink-Rust) | Rust | MIT + NO CLAUDE | Работает без FFmpeg и yt-dlp, YouTube через innertube-rs. Проект совсем новый. Код не копируем |
 | [Hearth](https://github.com/HearthAudio/Hearth) | Rust | MIT | Ничего: заброшен, YouTube через yt-dlp |
 
-Перенося код под MIT или Apache 2.0, сохраняем авторов и текст лицензии. Код под GPL в проект с MIT не берём.
+Перенося код под MIT или Apache 2.0, сохраняем авторов и текст лицензии. Код под GPL в проект с MIT не берём. Код Lavalink-Rust тоже: вместе с ним пришлось бы взять его запрет для Anthropic, а у нас чистая MIT.
