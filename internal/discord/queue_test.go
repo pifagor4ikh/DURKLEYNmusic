@@ -260,3 +260,28 @@ func TestProviderClose(t *testing.T) {
 		})
 	}
 }
+
+func TestQueueShowsMissedTracks(t *testing.T) {
+	b, c, _ := testBot(t)
+	b.control(1, 2, "play", "один")
+	first := receive(t, c.streams)
+	b.control(1, 2, "play", "ошибка")
+	b.control(1, 2, "play", "два")
+	finish(t, first)
+	receive(t, c.streams)
+	const want = "ошибка — Трек не найден."
+	if s := b.control(1, 2, "queue", ""); !strings.Contains(s, "Играет: два") || !strings.Contains(s, want) {
+		t.Fatal(s)
+	}
+	b.control(1, 2, "skip", "")
+	receive(t, c.closed)
+	b.workers.Wait()
+	// Пропуск виден и после конца очереди, ручной /skip в список не попадает.
+	s := b.control(1, 2, "queue", "")
+	if !strings.Contains(s, "Очередь пуста.") || !strings.Contains(s, want) || strings.Contains(s, "два") {
+		t.Fatal(s)
+	}
+	if s := b.control(5, 2, "queue", ""); s != "Очередь пуста." {
+		t.Fatal("пропуск виден на другом сервере", s)
+	}
+}

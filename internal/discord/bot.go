@@ -59,6 +59,7 @@ type Bot struct {
 
 	mu     sync.Mutex
 	guilds map[snowflake.ID]*guild
+	missed map[snowflake.ID][]missed // последние пропуски, живут дольше очереди
 }
 
 func New(token string, library *music.Library, admin info.Admin) (*Bot, error) {

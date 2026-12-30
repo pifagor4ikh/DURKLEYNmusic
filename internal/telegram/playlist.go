@@ -20,7 +20,7 @@ type album struct {
 	job                  job
 	ids                  []string
 	sent, skipped, large int
-	waiting              bool
+	waiting, blocked     bool
 }
 
 // Один обработчик на все загрузки. Пока между файлами идёт пауза,
@@ -153,7 +153,8 @@ func (a *album) step(parent context.Context, b *Bot) time.Duration {
 		a.sent++
 	case errors.Is(err, tooLarge):
 		a.large++
-	case errors.Is(err, tg.ErrorForbidden):
+	case chatBlocked(err):
+		a.blocked = true
 		a.skipped += len(a.ids)
 		a.ids = nil
 		return a.interval()
@@ -179,5 +180,9 @@ func (a *album) step(parent context.Context, b *Bot) time.Duration {
 }
 
 func (a *album) finish(ctx context.Context, b *Bot) {
-	b.notice(ctx, a.job, fmt.Sprintf("Отправлено — %d. Слишком большие файлы — %d. Другие пропуски — %d.", a.sent, a.large, a.skipped))
+	text := fmt.Sprintf("Отправлено — %d. Слишком большие файлы — %d. Другие пропуски — %d.", a.sent, a.large, a.skipped)
+	if a.blocked {
+		text = blockedMessage + "\n" + text
+	}
+	b.notice(ctx, a.job, text)
 }
