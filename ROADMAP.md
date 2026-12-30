@@ -43,3 +43,4 @@
 - [x] [Автозапуск и перезапуск после сбоя через Docker Compose](README.md#автозапуск-через-docker-compose).
 - [x] [Ежедневное обновление Docker из GitHub Releases и откат](README.md#автообновление-docker).
 - [x] [Сборка и тесты в GitHub Actions](.github/workflows/ci.yml).
+- [ ] Указывать нескольких администраторов через запятую в `DISCORD_ADMIN_ID` и `TELEGRAM_ADMIN_ID`.
