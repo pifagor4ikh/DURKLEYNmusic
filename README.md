@@ -162,4 +162,4 @@ tag=$(gh api "repos/$repo/releases/latest" --jq .tag_name) &&
 
 Схема выпуска версий основана на [Camarades](https://github.com/endercodezz/camarades) автора endercodezz.
 
-Код бота распространяется по [лицензии MIT](LICENSE). Версии модулей указаны в [go.mod](go.mod), тексты лицензий и уведомления — в [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). При распространении сборки приложите оба файла с лицензиями.
+Код бота распространяется по [лицензии Apache 2.0](LICENSE). Версии модулей указаны в [go.mod](go.mod), тексты лицензий и уведомления — в [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). При распространении сборки приложите `LICENSE`, `NOTICE` и `THIRD_PARTY_NOTICES.txt`.
