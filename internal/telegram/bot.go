@@ -127,6 +127,7 @@ func (b *Bot) Start(ctx context.Context) {
 		defer close(done)
 		b.work(ctx)
 	}()
+	b.setMenu(ctx)
 	b.api.Start(ctx)
 	cancel()
 	<-done
