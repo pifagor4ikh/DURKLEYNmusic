@@ -237,6 +237,7 @@ func (b *Bot) play(ctx context.Context, id snowflake.ID, g *guild, r *request) s
 	conn.SetOpusFrameProvider(stream)
 	select {
 	case <-ctx.Done():
+	case <-stream.Done():
 	case err := <-end:
 		if err != nil {
 			slog.Error("трек оборвался", "сервер", id, "err", err)

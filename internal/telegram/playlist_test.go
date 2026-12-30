@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -142,5 +143,48 @@ func TestPrivatePlaylist(t *testing.T) {
 	b.handle(t.Context(), nil, &models.Update{Message: m})
 	if len(b.albums) != 1 || (<-b.albums).list != "PL123456789012" {
 		t.Fatal("ссылка в личном чате не распознана")
+	}
+}
+
+func TestCachedPartsResumePerAlbum(t *testing.T) {
+	calls := make(chan string, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 16); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		calls <- r.FormValue("audio")
+		if len(calls) == 2 {
+			w.WriteHeader(429)
+			fmt.Fprint(w, `{"ok":false,"error_code":429,"parameters":{"retry_after":17}}`)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"result":{}}`)
+	}))
+	defer srv.Close()
+	api, err := tg.New("123:test", tg.WithServerURL(srv.URL), tg.WithSkipGetMe())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bot{api: api, dir: t.TempDir()}
+	const id = "abcdefghijk"
+	if err := os.WriteFile(filepath.Join(b.dir, id+".id"), []byte("1\n2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := album{job: job{chat: 1, list: "PL012345678910"}, ids: []string{id}}
+	other := album{job: a.job, ids: []string{id}}
+	if delay := a.step(t.Context(), b); delay != 17*time.Second || a.sent != 0 {
+		t.Fatal(delay, a)
+	}
+	other.step(t.Context(), b)
+	a.step(t.Context(), b)
+	if a.sent != 1 || other.sent != 1 || len(calls) != 5 {
+		t.Fatal(a, other, len(calls))
+	}
+	for _, want := range []string{"1", "2", "1", "2", "2"} {
+		if got := <-calls; got != want {
+			t.Fatal(got, want)
+		}
 	}
 }

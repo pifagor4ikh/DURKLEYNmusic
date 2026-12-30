@@ -23,18 +23,63 @@ func audioExtension(j job) string {
 	return ".m4a"
 }
 
+// Состояние одной отправки живёт до конца трека, включая паузу Telegram.
+type delivery struct {
+	cached []string
+	next   int
+	dir    string
+	parts  []partFile
+	ids    []string
+}
+
+type partFile struct {
+	path, title, performer string
+	size                   int64
+}
+
+func (d *delivery) clear() {
+	if d.dir != "" {
+		os.RemoveAll(d.dir)
+	}
+	*d = delivery{}
+}
+
 func sendParts(ctx context.Context, endpoint string, j job, a audio) (string, error) {
+	d := j.delivery
+	if d.dir == "" {
+		if err := d.split(ctx, j, a); err != nil {
+			return "", err
+		}
+	}
+	for len(d.ids) < len(d.parts) {
+		part := d.parts[len(d.ids)]
+		f, err := os.Open(part.path)
+		if err != nil {
+			return "", err
+		}
+		id, err := upload(ctx, endpoint, j, audio{title: part.title, performer: part.performer, size: part.size, data: f})
+		f.Close()
+		if err != nil {
+			return "", err
+		}
+		d.ids = append(d.ids, id)
+		os.Remove(part.path)
+	}
+	return strings.Join(d.ids, "\n"), nil
+}
+
+func (d *delivery) split(ctx context.Context, j job, a audio) error {
 	if a.size > maxSourceSize || a.duration <= 0 {
-		return "", tooLarge
+		return tooLarge
 	}
 	if err := os.MkdirAll(".tmp", 0700); err != nil {
-		return "", err
+		return err
 	}
 	dir, err := os.MkdirTemp(".tmp", "audio-*")
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer os.RemoveAll(dir)
+	d.dir = dir
 
 	// Оставляем запас на колебания битрейта и заголовки контейнера.
 	count := (a.size + (40 << 20) - 1) / (40 << 20)
@@ -46,47 +91,37 @@ func sendParts(ctx context.Context, endpoint string, j job, a audio) (string, er
 	cmd.Stdin = input
 
 	if err := cmd.Run(); err != nil {
-		return "", err
+		return err
 	}
 	if input.N != 0 {
-		return "", io.ErrUnexpectedEOF
+		return io.ErrUnexpectedEOF
 	}
 
 	files, err := os.ReadDir(dir)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if len(files) == 0 {
-		return "", io.ErrUnexpectedEOF
+		return io.ErrUnexpectedEOF
 	}
-	sizes := make([]int64, len(files))
+
 	for i, file := range files {
 		info, err := file.Info()
 		if err != nil {
-			return "", err
+			return err
 		}
 		if info.Size() > maxAudioSize {
-			return "", tooLarge
+			return tooLarge
 		}
 		if info.Size() == 0 {
-			return "", io.ErrUnexpectedEOF
+			return io.ErrUnexpectedEOF
 		}
-		sizes[i] = info.Size()
+		d.parts = append(d.parts, partFile{
+			path:      filepath.Join(dir, file.Name()),
+			title:     fmt.Sprintf("%s · %d/%d", a.title, i+1, len(files)),
+			performer: a.performer, size: info.Size(),
+		})
 	}
 
-	ids := make([]string, 0, len(files))
-	for i, file := range files {
-		f, err := os.Open(filepath.Join(dir, file.Name()))
-		if err != nil {
-			return "", err
-		}
-		part := audio{title: fmt.Sprintf("%s · %d/%d", a.title, i+1, len(files)), performer: a.performer, size: sizes[i], data: f}
-		id, err := upload(ctx, endpoint, j, part)
-		f.Close()
-		if err != nil {
-			return "", err
-		}
-		ids = append(ids, id)
-	}
-	return strings.Join(ids, "\n"), nil
+	return nil
 }

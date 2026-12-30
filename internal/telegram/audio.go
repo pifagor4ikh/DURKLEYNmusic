@@ -50,10 +50,26 @@ func metadata(title, channel string) (string, string) {
 
 func (b *Bot) send(ctx context.Context, j job) error {
 	path := filepath.Join(b.dir, j.id+".id")
-	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-		for i, id := range strings.Split(string(data), "\n") {
-			_, err = b.api.SendAudio(ctx, &tg.SendAudioParams{ChatID: j.chat, MessageThreadID: j.thread, Audio: &models.InputFileString{Data: id}})
+	d := j.delivery
+	if d == nil {
+		d = &delivery{}
+		j.delivery = d
+		defer d.clear()
+	}
+	if d.dir != "" {
+		return b.saveUpload(ctx, j, audio{}, path)
+	}
+	if d.cached == nil {
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			d.cached = strings.Split(string(data), "\n")
+		}
+	}
+	if d.cached != nil {
+		for d.next < len(d.cached) {
+			id := d.cached[d.next]
+			_, err := b.api.SendAudio(ctx, &tg.SendAudioParams{ChatID: j.chat, MessageThreadID: j.thread, Audio: &models.InputFileString{Data: id}})
 			if err == nil {
+				d.next++
 				continue
 			}
 			reason := strings.ToLower(err.Error())
@@ -62,12 +78,13 @@ func (b *Bot) send(ctx context.Context, j job) error {
 			}
 			// Не отправляем уже доставленные части повторно при сбое в середине.
 			os.Remove(path)
-			if i > 0 {
+			if d.next > 0 {
 				return err
 			}
+			d.cached = nil
 			break
 		}
-		if err == nil {
+		if d.cached != nil {
 			return nil
 		}
 	}
@@ -122,7 +139,7 @@ func (b *Bot) saveUpload(ctx context.Context, j job, a audio, path string) error
 	endpoint := b.endpoint + "/bot" + b.api.Token() + "/sendAudio"
 	var id string
 	var err error
-	if a.size > maxAudioSize {
+	if j.delivery.dir != "" || a.size > maxAudioSize {
 		id, err = sendParts(ctx, endpoint, j, a)
 	} else {
 		id, err = upload(ctx, endpoint, j, a)

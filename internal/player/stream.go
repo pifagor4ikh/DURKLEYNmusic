@@ -10,11 +10,16 @@ import (
 )
 
 // 30 секунд по 20 мс: хватает, чтобы без пауз в звуке докачать кусок или получить новую ссылку.
-// В памяти это около 250 КБ.
 const bufferedFrames = 1500
+
+// Дополнительный предел для крупных пакетов Opus.
+const bufferedBytes = 1 << 20
 
 // Stream читает WebM в фоне. Подходит как voice.OpusFrameProvider.
 type Stream struct {
+	mu     sync.Mutex
+	space  *sync.Cond
+	bytes  int
 	frames chan []byte
 	done   <-chan struct{}
 	cancel context.CancelFunc
@@ -33,6 +38,7 @@ func New(open func(context.Context) io.Reader, onEnd func(error)) *Stream {
 		cancel: cancel,
 		onEnd:  onEnd,
 	}
+	s.space = sync.NewCond(&s.mu)
 	r := open(ctx)
 	go func() {
 		if closer, ok := r.(io.Closer); ok {
@@ -53,17 +59,27 @@ func (s *Stream) read(ctx context.Context, r *webm.Reader) {
 			}
 			return
 		}
-		select {
-		case s.frames <- frame:
-		case <-ctx.Done():
-			s.err = ctx.Err()
+		s.mu.Lock()
+		for ctx.Err() == nil && (s.bytes+cap(frame) > bufferedBytes || len(s.frames) == bufferedFrames) {
+			s.space.Wait()
+		}
+		if ctx.Err() != nil {
+			s.mu.Unlock()
 			return
 		}
+		s.bytes += cap(frame)
+		s.frames <- frame
+		s.mu.Unlock()
 	}
 }
 
+// Done закрывается при остановке провайдера голосовым соединением.
+func (s *Stream) Done() <-chan struct{} { return s.done }
+
 // ProvideOpusFrame не ждёт сеть: если кадра ещё нет, Discord получит тишину.
 func (s *Stream) ProvideOpusFrame() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	// При пропуске трека в буфере может оставаться до 30 секунд звука.
 	select {
 	case <-s.done:
@@ -76,6 +92,8 @@ func (s *Stream) ProvideOpusFrame() ([]byte, error) {
 			s.once.Do(func() { go s.onEnd(s.err) })
 			return nil, io.EOF
 		}
+		s.bytes -= cap(frame)
+		s.space.Signal()
 		return frame, nil
 	default:
 		return nil, nil
@@ -84,6 +102,13 @@ func (s *Stream) ProvideOpusFrame() ([]byte, error) {
 
 // Close останавливает загрузку.
 func (s *Stream) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.once.Do(func() {})
 	s.cancel()
+	for len(s.frames) > 0 {
+		<-s.frames
+	}
+	s.bytes = 0
+	s.space.Signal()
 }

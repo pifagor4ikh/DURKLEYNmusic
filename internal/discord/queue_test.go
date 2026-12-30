@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -229,5 +231,32 @@ func TestIndependentQueues(t *testing.T) {
 	b.command(1, 3, "stop", "")
 	if len(b.guilds[1].items) != 0 || len(b.guilds[2].items) != 1 {
 		t.Fatal("очереди не изолированы")
+	}
+}
+
+func TestProviderClose(t *testing.T) {
+	for _, name := range []string{"закрытие", "пропуск"} {
+		t.Run(name, func(t *testing.T) {
+			old := release.ReadyFile
+			release.ReadyFile = filepath.Join(t.TempDir(), "ready")
+			t.Cleanup(func() { release.ReadyFile = old })
+			b, c, _ := testBot(t)
+			b.control(1, 2, "play", "один")
+			stream := receive(t, c.streams)
+			if _, err := os.Stat(release.ReadyFile + ".busy"); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() { stream.Close(); close(done) }()
+			if name == "пропуск" {
+				b.control(1, 2, "skip", "")
+			}
+			receive(t, done)
+			receive(t, c.closed)
+			b.workers.Wait()
+			if _, err := os.Stat(release.ReadyFile + ".busy"); !os.IsNotExist(err) || len(b.guilds) != 0 {
+				t.Fatal("очередь не освобождена", err)
+			}
+		})
 	}
 }

@@ -72,3 +72,33 @@ func TestStreamCloseIsSilent(t *testing.T) {
 		t.Fatal("onEnd вызван после Close")
 	}
 }
+
+func TestLargeFrames(t *testing.T) {
+	const size = 64 << 10
+	big := make([]byte, size+4)
+	copy(big, []byte{0xa3, 0x21, 0, 0, 0x81, 0, 0, 0x80, 0xfc})
+	const limit = bufferedBytes / size
+	s, _ := start(append(bytes.Clone(cluster), bytes.Repeat(big, limit+4)...))
+	defer s.Close()
+	for range 2 {
+		deadline := time.Now().Add(2 * time.Second)
+		for len(s.frames) < limit && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		if n := len(s.frames); n != limit {
+			t.Fatal(n)
+		}
+		if frame, _ := s.ProvideOpusFrame(); len(frame) != size-4 {
+			t.Fatal(len(frame))
+		}
+	}
+	s.Close()
+	select {
+	case _, ok := <-s.frames:
+		if ok {
+			t.Fatal("в буфере остались кадры")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("чтение не остановилось")
+	}
+}

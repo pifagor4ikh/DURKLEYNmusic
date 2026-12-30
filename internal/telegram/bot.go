@@ -23,6 +23,7 @@ import (
 )
 
 type job struct {
+	delivery  *delivery
 	chat      int64
 	thread    int
 	query, id string
