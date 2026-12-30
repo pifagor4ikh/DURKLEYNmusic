@@ -1,0 +1,91 @@
+name: Проверка и сборка
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Тесты и сборка бота
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Получить исходный код
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Установить Go из go.mod
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Проверить форматирование
+        run: |
+          files=$(git ls-files -z -- '*.go' | xargs -0 gofmt -l)
+          if [ -n "$files" ]; then
+            echo "Следующие файлы требуют форматирования gofmt"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: Проверить зависимости и код
+        run: |
+          mkdir -p .tmp
+          export TMPDIR="$PWD/.tmp"
+          echo "TMPDIR=$TMPDIR" >> "$GITHUB_ENV"
+          go mod tidy -diff
+          go mod verify
+          go vet ./...
+
+      - name: Установить инструменты для тестов и упаковки
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg yt-dlp zip
+          ffmpeg -version
+          yt-dlp --version
+
+      - name: Запустить тесты
+        run: |
+          CGO_ENABLED=0 go test -count=1 ./...
+          go test -race -count=1 ./...
+
+      - name: Собрать бота без CGO
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          for target in linux-amd64 linux-arm64 windows-amd64; do
+            export GOOS="${target%-*}" GOARCH="${target#*-}"
+            dir=".tmp/build/$target"
+            mkdir -p "$dir"
+            go build -trimpath -o "$dir/" .
+            cp LICENSE THIRD_PARTY_NOTICES.txt README.md .env.example "$dir/"
+          done
+
+      - name: Подготовить архивы
+        run: |
+          mkdir -p .tmp/artifacts
+          for target in linux-amd64 linux-arm64; do
+            tar -czf ".tmp/artifacts/DURKLEYNmusic-$target.tar.gz" -C ".tmp/build/$target" .
+          done
+          cd .tmp/build/windows-amd64
+          zip -q ../../artifacts/DURKLEYNmusic-windows-amd64.zip .env.example *
+
+      - name: Сохранить сборки на 14 дней
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: DURKLEYNmusic-${{ github.sha }}
+          path: .tmp/artifacts/*
+          if-no-files-found: error
+          retention-days: 14
