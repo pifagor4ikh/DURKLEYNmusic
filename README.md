@@ -18,6 +18,25 @@
 
 Для обычной загрузки с YouTube достаточно Go. Для разделения больших записей в Telegram нужен `ffmpeg` в `PATH`. Для запасной загрузки и SoundCloud добавьте в `PATH` команды `yt-dlp` и `ffmpeg`. Для Discord нужна сборка FFmpeg с `libopus`, для Telegram — с `libmp3lame`.
 
+## Автозапуск через Docker Compose
+
+На сервере с Linux установите Docker Engine с Compose и заполните `.env` по таблице выше. Go, FFmpeg и yt-dlp на сервере устанавливать отдельно не нужно.
+
+Включите автозапуск Docker и запустите бота из корня проекта.
+
+```sh
+sudo systemctl enable --now docker
+docker compose up -d --build
+docker compose ps
+docker compose logs --tail=50 bot
+```
+
+Первая команда нужна для систем с systemd. После сбоя Docker перезапустит бота. При перезагрузке сервера бот запустится вместе с Docker. После ручной остановки через `docker compose stop` бот останется выключенным до `docker compose start`.
+
+После обновления кода или изменения `.env` повторите `docker compose up -d --build`. Кэш Discord и данные Telegram хранятся в томах `cache` и `data`. Команда `docker compose down -v` удалит оба тома.
+
+Если используете cookies, подключите файл к контейнеру только для чтения и укажите в `YOUTUBE_COOKIES` путь внутри контейнера. Пользователю бота (UID 10001) нужен доступ на чтение.
+
 ## Команды
 
 | Где | Команда | Действие |
