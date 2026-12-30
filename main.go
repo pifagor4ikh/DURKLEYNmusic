@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/discord"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/telegram"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -27,28 +28,40 @@ func run() error {
 	if err := loadEnv(".env"); err != nil {
 		return err
 	}
-	token := os.Getenv("DISCORD_TOKEN")
-	if token == "" {
-		return errors.New("не задан DISCORD_TOKEN, см. .env.example")
-	}
 
+	token := os.Getenv("DISCORD_TOKEN")
+	tgToken := os.Getenv("TELEGRAM_TOKEN")
+	if token == "" && tgToken == "" {
+		return errors.New("задайте DISCORD_TOKEN или TELEGRAM_TOKEN, см. .env.example")
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-
-	b, err := discord.New(token, youtube.New())
-	if err != nil {
-		return err
+	client := youtube.New()
+	if token != "" {
+		b, err := discord.New(token, client)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			b.Close(ctx)
+		}()
+		if err := b.Start(ctx); err != nil {
+			return err
+		}
+		slog.Info("Discord запущен", "добавить на сервер", b.InviteURL())
 	}
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		b.Close(ctx)
-	}()
-	if err := b.Start(ctx); err != nil {
-		return err
+	if tgToken != "" {
+		b, err := telegram.New(tgToken, client)
+		if err != nil {
+			return err
+		}
+		slog.Info("Telegram запущен")
+		b.Start(ctx)
+	} else {
+		<-ctx.Done()
 	}
-	slog.Info("бот запущен", "добавить на сервер", b.InviteURL())
-	<-ctx.Done()
 	return nil
 }
 

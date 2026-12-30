@@ -1,0 +1,128 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	tg "github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
+)
+
+var tooLarge = errors.New("слишком большой файл")
+
+type audio struct {
+	title, performer string
+	duration         int
+	size             int64
+	data             io.Reader
+}
+
+func openAudio(ctx context.Context, c *youtube.Client, id string) (audio, error) {
+	t, err := c.M4A(ctx, id)
+	if err != nil {
+		return audio{}, err
+	}
+	title, artist := metadata(t.Title, t.Author)
+	return audio{title, artist, int(t.Duration.Seconds()), t.Size, t.Open(ctx)}, nil
+}
+
+func metadata(title, channel string) (string, string) {
+	artist := strings.TrimSpace(strings.TrimSuffix(channel, " - Topic"))
+	for _, sep := range []string{" - ", " – ", " — "} {
+		if a, s, ok := strings.Cut(title, sep); ok && strings.TrimSpace(a) != "" && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s), strings.TrimSpace(a)
+		}
+	}
+	return strings.TrimSpace(title), artist
+}
+
+func (b *Bot) send(ctx context.Context, j job) error {
+	path := filepath.Join(b.dir, j.id+".id")
+	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+		_, err = b.api.SendAudio(ctx, &tg.SendAudioParams{ChatID: j.chat, MessageThreadID: j.thread, Audio: &models.InputFileString{Data: string(data)}})
+		if err == nil || !errors.Is(err, tg.ErrorBadRequest) {
+			return err
+		}
+		reason := strings.ToLower(err.Error())
+		if !strings.Contains(reason, "file identifier") && !strings.Contains(reason, "file_id") && !strings.Contains(reason, "file reference") {
+			return err
+		}
+	}
+	if b.paused() {
+		return youtube.ErrLimited
+	}
+	a, err := b.source(ctx, j.id)
+	if err != nil {
+		return err
+	}
+	if a.size > 50<<20 {
+		return tooLarge
+	}
+	id, err := upload(ctx, b.endpoint+"/bot"+b.api.Token()+"/sendAudio", j, a)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, []byte(id), 0600); err != nil {
+		slog.Warn("не удалось сохранить file_id")
+	}
+	return nil
+}
+
+// В go-telegram/bot v1.33.0 отправка файла собирает весь запрос в памяти.
+// Храним только поля формы и границы, между ними читаем M4A по частям.
+func upload(ctx context.Context, endpoint string, j job, a audio) (string, error) {
+	var buf bytes.Buffer
+	form := multipart.NewWriter(&buf)
+	form.WriteField("chat_id", strconv.FormatInt(j.chat, 10))
+	if j.thread != 0 {
+		form.WriteField("message_thread_id", strconv.Itoa(j.thread))
+	}
+	form.WriteField("title", a.title)
+	form.WriteField("performer", a.performer)
+	form.WriteField("duration", strconv.Itoa(a.duration))
+	if _, err := form.CreateFormFile("audio", j.id+".m4a"); err != nil {
+		return "", err
+	}
+	split := buf.Len()
+	if err := form.Close(); err != nil {
+		return "", err
+	}
+	body := io.MultiReader(bytes.NewReader(buf.Bytes()[:split]), io.LimitReader(a.data, a.size), bytes.NewReader(buf.Bytes()[split:]))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	if err != nil {
+		return "", err
+	}
+	req.ContentLength = int64(buf.Len()) + a.size
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		OK     bool
+		Result struct {
+			Audio struct {
+				FileID string `json:"file_id"`
+			}
+		}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&reply); err != nil {
+		return "", err
+	}
+	if !reply.OK || reply.Result.Audio.FileID == "" {
+		return "", errors.New("Telegram не принял аудио")
+	}
+	return reply.Result.Audio.FileID, nil
+}

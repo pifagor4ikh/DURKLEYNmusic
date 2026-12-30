@@ -1,0 +1,19 @@
+package youtube
+
+import (
+	"testing"
+
+	yt "github.com/kkdai/youtube/v2"
+)
+
+func TestPickM4A(t *testing.T) {
+	formats := yt.FormatList{
+		{ItagNo: 251, MimeType: "audio/webm", ContentLength: 30},
+		{ItagNo: 140, MimeType: "audio/mp4"},
+		{ItagNo: 139, MimeType: "audio/mp4", ContentLength: 10},
+		{ItagNo: 140, MimeType: "audio/mp4; codecs=\"mp4a.40.2\"", ContentLength: 20},
+	}
+	if pickM4A(formats) != &formats[3] || pickM4A(formats[:3]) != &formats[2] || pickM4A(formats[:2]) != nil {
+		t.Fatal("неверный выбор M4A")
+	}
+}
