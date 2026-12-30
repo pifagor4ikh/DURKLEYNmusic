@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/thomas-vilte/dave-go/session"
 
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/player"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
@@ -33,7 +35,7 @@ var commands = []discord.ApplicationCommandCreate{
 		Options: []discord.ApplicationCommandOption{
 			discord.ApplicationCommandOptionString{
 				Name:        "link",
-				Description: "Ссылка на видео YouTube",
+				Description: "Название трека или ссылка на YouTube",
 				Required:    true,
 			},
 		},
@@ -46,8 +48,8 @@ var commands = []discord.ApplicationCommandCreate{
 }
 
 type Bot struct {
-	client *bot.Client
-	yt     *youtube.Client
+	client  *bot.Client
+	library *music.Library
 
 	mu     sync.Mutex
 	guilds map[snowflake.ID]*guild
@@ -55,12 +57,14 @@ type Bot struct {
 
 // guild хранит, что играет на сервере. mu держим на время входа и выхода из канала.
 type guild struct {
-	mu     sync.Mutex
-	stream *player.Stream
+	pending    context.CancelFunc
+	generation uint64
+	mu         sync.Mutex
+	stream     *player.Stream
 }
 
-func New(token string, yt *youtube.Client) (*Bot, error) {
-	b := &Bot{yt: yt, guilds: map[snowflake.ID]*guild{}}
+func New(token string, library *music.Library) (*Bot, error) {
+	b := &Bot{library: library, guilds: map[snowflake.ID]*guild{}}
 	client, err := disgo.New(token,
 		bot.WithGatewayConfigOpts(gateway.WithIntents(gateway.IntentGuilds, gateway.IntentGuildVoiceStates)),
 		// Кэшируем только нужное: кто в каком канале и битрейт каналов.
@@ -105,7 +109,7 @@ func (b *Bot) onCommand(e *events.ApplicationCommandInteractionCreate) {
 	}
 	// В отдельной горутине: пока обработчик занят, события голоса не приходят.
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 
 		reply := func(text string) {
@@ -120,7 +124,7 @@ func (b *Bot) onCommand(e *events.ApplicationCommandInteractionCreate) {
 		switch data := e.SlashCommandInteractionData(); data.CommandName() {
 		case "play":
 			text = b.play(ctx, *e.GuildID(), e.User().ID, data.String("link"), func() {
-				reply("Трек оборвался: YouTube перестал отдавать звук. Попробуй включить ещё раз.")
+				reply("Трек оборвался. Попробуй включить ещё раз.")
 			})
 		case "stop":
 			text = b.stop(ctx, *e.GuildID())
@@ -149,23 +153,45 @@ func (b *Bot) play(ctx context.Context, guildID, userID snowflake.ID, link strin
 		bitrate = ch.Bitrate()
 	}
 
-	track, err := b.yt.Track(ctx, link, bitrate)
+	g := b.guild(guildID)
+	g.mu.Lock()
+	if g.pending != nil {
+		g.pending()
+	}
+	g.generation++
+	request := g.generation
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	g.pending = cancel
+	g.mu.Unlock()
+
+	track, err := b.library.Track(ctx, link, bitrate)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if request != g.generation {
+		if track != nil {
+			track.Close()
+		}
+		return "Загрузка отменена."
+	}
+	g.pending = nil
 	if err != nil {
 		return explain(err)
 	}
-
-	g := b.guild(guildID)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
+	state, ok = b.client.Caches.VoiceState(guildID, userID)
+	if !ok || state.ChannelID == nil || *state.ChannelID != channelID {
+		track.Close()
+		return "Загрузка отменена. Ты вышел из канала."
+	}
 	conn, err := b.join(ctx, guildID, channelID)
 	if err != nil {
+		track.Close()
 		slog.Error("вход в канал", "guild", guildID, "err", err)
 		return "Не получилось зайти в канал. Проверь, что у бота есть права «Подключаться» и «Говорить»."
 	}
 
 	var stream *player.Stream
-	stream = player.New(track.Open, func(err error) {
+	stream = player.New(func(context.Context) io.Reader { return track }, func(err error) {
 		if err != nil {
 			fail()
 		}
@@ -220,7 +246,16 @@ func (b *Bot) stop(ctx context.Context, guildID snowflake.ID) string {
 	g := b.guild(guildID)
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	pending := g.pending != nil
+	if pending {
+		g.pending()
+		g.pending = nil
+		g.generation++
+	}
 	if !b.leave(ctx, guildID, g) {
+		if pending {
+			return "Загрузка отменена."
+		}
 		return "Сейчас ничего не играет."
 	}
 	slog.Info("остановлен командой", "guild", guildID)
@@ -263,7 +298,9 @@ func (b *Bot) guild(id snowflake.ID) *guild {
 func explain(err error) string {
 	switch {
 	case errors.Is(err, youtube.ErrBadURL):
-		return "Нужна ссылка на видео YouTube."
+		return "Укажи название трека или ссылку на YouTube."
+	case errors.Is(err, youtube.ErrNotFound):
+		return "Трек не найден."
 	case errors.Is(err, youtube.ErrLive):
 		return "Прямые эфиры не поддерживаются."
 	case errors.Is(err, youtube.ErrNoAudio):

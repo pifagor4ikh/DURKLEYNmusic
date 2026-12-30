@@ -13,3 +13,4 @@
 .dockerignore
 Dockerfile
 *.md
+.cache/
