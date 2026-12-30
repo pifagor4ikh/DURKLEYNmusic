@@ -43,7 +43,7 @@ var catalog = []Command{
 	{Name: Queue, Description: "Показать очередь сервера", platforms: Discord},
 	{Name: Search, Description: "Название трека или ссылка на плейлист YouTube", platforms: Telegram},
 	{Name: Start, Description: "Начать работу", platforms: Telegram},
-	{Name: Help, Description: "Показать команды", platforms: Telegram},
+	{Name: Help, Description: "Показать команды", platforms: both},
 	{Name: About, Description: "Репозиторий и авторы бота", platforms: both, Links: true, reply: about},
 	{Name: Status, Description: "Статистика для администратора бота", platforms: both, Private: true,
 		reply: func(_ Platform, a info.Admin, id uint64) string { return a.Status(id) }},
@@ -72,18 +72,29 @@ func (c Command) GuildOnly() bool { return c.platforms == Discord }
 
 // Reply обрабатывает общие команды. Музыкой управляет соответствующий бот.
 func (c Command) Reply(p Platform, admin info.Admin, user uint64) (string, bool) {
+	if c.Name == Help || c.Name == Start {
+		return HelpText(p), true
+	}
 	if c.reply == nil {
 		return "", false
 	}
 	return c.reply(p, admin, user), true
 }
 
-func TelegramHelp() string {
+func HelpText(p Platform) string {
 	var s strings.Builder
-	s.WriteString("В личном чате можно отправить название трека или ссылку на плейлист без команды.\n")
-	for _, c := range List(Telegram) {
+	if p == Discord {
+		s.WriteString("🎵 **Команды DURKLEYNmusic**\nЗайди в голосовой канал и укажи в `/play` название трека или ссылку на YouTube.\n")
+	} else {
+		s.WriteString("В личном чате можно отправить название трека или ссылку на плейлист без команды.\n")
+	}
+	for _, c := range List(p) {
 		if c.Name != Start && c.Name != Help {
-			fmt.Fprintf(&s, "\n/%s — %s", c.Name, c.Description)
+			name := "/" + c.Name
+			if p == Discord {
+				name = "`" + name + "`"
+			}
+			fmt.Fprintf(&s, "\n%s — %s", name, c.Description)
 		}
 	}
 	return s.String()
@@ -100,5 +111,6 @@ func about(p Platform, _ info.Admin, _ uint64) string {
 	return "🎵 " + fmt.Sprintf(bold, href("DURKLEYNmusic", repository)) +
 		"\nМузыкальный бот для Discord и Telegram\n\n" +
 		fmt.Sprintf(bold, "Авторы") + "  " + href("pifagor4ikh", "https://github.com/pifagor4ikh") + " и " + href("endercodezz", "https://github.com/endercodezz") +
-		"\n" + href("Репозиторий на GitHub", repository) + "  ·  " + href("Лицензия MIT", repository+"/blob/main/LICENSE")
+		"\n" + href("Репозиторий на GitHub", repository) + "  ·  " + href("Лицензия MIT", repository+"/blob/main/LICENSE") +
+		"\n\n© 2026–2027 DURKLEYNmusic"
 }

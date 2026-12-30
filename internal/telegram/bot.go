@@ -148,14 +148,10 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 			b.message(ctx, j, params)
 			return
 		}
-		switch command.Name {
-		case commands.Start, commands.Help:
-			j.query = ""
-		case commands.Search:
-			j.query = strings.TrimSpace(arg)
-		default:
+		if command.Name != commands.Search {
 			return
 		}
+		j.query = strings.TrimSpace(arg)
 	} else if m.Chat.Type != "private" {
 		return
 	}
@@ -165,7 +161,7 @@ func (b *Bot) handle(ctx context.Context, api *tg.Bot, u *models.Update) {
 		j.query = ""
 		queue = b.albums
 	} else if j.query == "" || len([]rune(j.query)) > 200 {
-		b.reply(ctx, j, commands.TelegramHelp(), nil)
+		b.reply(ctx, j, commands.HelpText(commands.Telegram), nil)
 		return
 	}
 	if !b.limits.Allow(uint64(m.From.ID)) {
