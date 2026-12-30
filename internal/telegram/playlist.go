@@ -38,6 +38,16 @@ func (b *Bot) work(ctx context.Context) {
 	}()
 	run := func(j job) {
 		if r := b.process(ctx, j); r != nil {
+			// Ждущие повтора файлы лежат на диске, поэтому ограничиваем их число.
+			files := 0
+			for _, d := range delayed {
+				if d.job.delivery.dir != "" {
+					files++
+				}
+			}
+			if r.job.delivery.dir != "" && files >= maxDelayed {
+				r.giveUp()
+			}
 			delayed = append(delayed, *r)
 			slices.SortFunc(delayed, func(a, b retry) int { return a.at.Compare(b.at) })
 			return
@@ -50,11 +60,6 @@ func (b *Bot) work(ctx context.Context) {
 		if current != nil {
 			albums = nil
 		}
-		// Ждущие повтора файлы лежат на диске, поэтому ограничиваем их число.
-		queue := b.queue
-		if len(delayed) == maxDelayed {
-			queue = nil
-		}
 		var wake <-chan time.Time
 		if len(delayed) > 0 {
 			wake = time.After(time.Until(delayed[0].at))
@@ -62,7 +67,7 @@ func (b *Bot) work(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case j := <-queue:
+		case j := <-b.queue:
 			run(j)
 		case <-wake:
 			j := delayed[0].job

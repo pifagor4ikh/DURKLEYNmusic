@@ -133,7 +133,7 @@ func (b *Bot) sendSoundCloud(parent context.Context, j job, v music.Candidate, p
 	if err := os.MkdirAll(".tmp", 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(".tmp", "sc-*.part")
+	f, err := os.CreateTemp(".tmp", tempPrefix+"*.part")
 	if err != nil {
 		return err
 	}

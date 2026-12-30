@@ -31,6 +31,7 @@ type job struct {
 	list      string
 	menu      *tg.SendMessageParams // готовое меню для повторной отправки
 	retried   bool
+	last      bool // уведомление об отказе, больше не повторяем
 }
 
 type Bot struct {
@@ -92,7 +93,21 @@ func New(token string, sources *music.Sources, admin info.Admin) (*Bot, error) {
 	if err := os.MkdirAll(b.dir, 0700); err != nil {
 		return nil, err
 	}
-	return b, nil
+	return b, cleanTemp()
+}
+
+// cleanTemp удаляет файлы, оставшиеся после аварийной остановки.
+func cleanTemp() error {
+	files, err := filepath.Glob(filepath.Join(".tmp", tempPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	for _, name := range files {
+		if err := os.RemoveAll(name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *Bot) Start(ctx context.Context) {
@@ -266,6 +281,16 @@ type retry struct {
 	at  time.Time
 }
 
+const telegramLimited = "Telegram ограничил отправку. Повторите поиск позже."
+
+// giveUp удаляет файлы и заменяет отправку уведомлением. Оно придёт после той же паузы.
+func (r *retry) giveUp() {
+	j := r.job
+	j.delivery.clear()
+	r.job = job{delivery: j.delivery, chat: j.chat, thread: j.thread, retried: true, last: true,
+		menu: &tg.SendMessageParams{Text: telegramLimited}}
+}
+
 // process возвращает задание, если Telegram попросил повторить отправку позже.
 func (b *Bot) process(parent context.Context, j job) *retry {
 	if j.delivery == nil {
@@ -273,7 +298,7 @@ func (b *Bot) process(parent context.Context, j job) *retry {
 	}
 	err := b.execute(parent, j)
 	var limited *tg.TooManyRequestsError
-	if errors.As(err, &limited) && !j.retried && parent.Err() == nil {
+	if errors.As(err, &limited) && !j.last && parent.Err() == nil {
 		delay := time.Minute
 		if limited.RetryAfter > 0 {
 			delay = time.Duration(limited.RetryAfter) * time.Second
@@ -283,18 +308,22 @@ func (b *Bot) process(parent context.Context, j job) *retry {
 			if errors.As(err, &menu) {
 				j.menu = menu.params
 			}
-			j.retried = true
-			return &retry{j, time.Now().Add(delay)}
+			r := &retry{j, time.Now().Add(delay)}
+			if j.retried {
+				r.giveUp()
+			}
+			r.job.retried = true
+			return r
 		}
 	}
 	j.delivery.clear()
-	if err == nil || parent.Err() != nil {
+	if err == nil || j.last || parent.Err() != nil {
 		return nil
 	}
 	msg := "Не удалось отправить трек. Повторите поиск и выберите другой результат."
 	switch {
 	case limited != nil:
-		msg = "Telegram ограничил отправку. Повторите поиск позже."
+		msg = telegramLimited
 	case errors.Is(err, music.ErrBusy):
 		msg = "Сейчас загружаются другие треки. Повторите поиск позже."
 	case youtube.IsLimited(err):

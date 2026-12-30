@@ -15,6 +15,7 @@ import (
 const (
 	maxAudioSize  = 50 << 20
 	maxSourceSize = 512 << 20
+	tempPrefix    = "durkleyn-telegram-"
 )
 
 func audioExtension(j job) string {
@@ -93,7 +94,7 @@ func (d *delivery) mkdir() error {
 	if err := os.MkdirAll(".tmp", 0700); err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp(".tmp", "audio-*")
+	dir, err := os.MkdirTemp(".tmp", tempPrefix+"*")
 	d.dir = dir
 	return err
 }

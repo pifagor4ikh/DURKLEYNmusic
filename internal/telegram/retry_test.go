@@ -107,16 +107,72 @@ func TestRetryOnce(t *testing.T) {
 		return audio{size: 1, data: strings.NewReader("x")}, nil
 	}
 	r := b.process(t.Context(), job{chat: 1, id: "abcdefghijk"})
-	if r == nil || b.process(t.Context(), r.job) != nil {
-		t.Fatal("нужна одна повторная отправка")
+	if r == nil {
+		t.Fatal("нет повторной отправки")
+	}
+	r = b.process(t.Context(), r.job)
+	next(t, calls)
+	next(t, calls)
+	// Уведомление ждёт паузу, иначе Telegram отклонит и его.
+	if r == nil || len(calls) != 0 {
+		t.Fatal("уведомление не отложено")
+	}
+	if b.process(t.Context(), r.job) == nil {
+		// sendMessage тоже дважды получает 429 и больше не повторяется.
+		next(t, calls)
+	} else {
+		t.Fatal("уведомление повторяется")
+	}
+	if b.process(t.Context(), r.job) != nil {
+		t.Fatal("уведомление повторяется")
 	}
 	next(t, calls)
-	next(t, calls)
+	b.process(t.Context(), r.job)
 	if got := next(t, calls); !strings.Contains(got, "Telegram ограничил") {
 		t.Fatal(got)
 	}
 	if files, _ := os.ReadDir(".tmp"); len(files) != 0 {
 		t.Fatal("остались временные файлы")
+	}
+}
+
+func TestDelayedFilesDoNotBlockQueue(t *testing.T) {
+	b, calls := retryBot(t, 100)
+	b.queue = make(chan job, 12)
+	b.source = func(context.Context, *youtube.Client, string) (audio, error) {
+		return audio{size: 1, data: strings.NewReader("x")}, nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	for range maxDelayed + 2 {
+		b.queue <- job{chat: 1, id: "abcdefghijk"}
+	}
+	b.queue <- job{chat: 2, id: "12345678901"}
+	done := make(chan struct{})
+	go func() { b.work(ctx); close(done) }()
+	for next(t, calls) != "sendAudio 2 " {
+	}
+	if files, err := os.ReadDir(".tmp"); err != nil || len(files) > maxDelayed+1 {
+		t.Fatal("лишние временные файлы", len(files), err)
+	}
+	cancel()
+	<-done
+	if files, _ := os.ReadDir(".tmp"); len(files) != 0 {
+		t.Fatal("остались временные файлы")
+	}
+}
+
+func TestCleanTemp(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, name := range []string{tempPrefix + "1", "ready"} {
+		if err := os.MkdirAll(filepath.Join(".tmp", name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanTemp(); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(".tmp"); err != nil || len(files) != 1 || files[0].Name() != "ready" {
+		t.Fatal(files, err)
 	}
 }
 
