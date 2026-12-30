@@ -19,7 +19,7 @@ func (s *Sources) fetch(ctx context.Context, q string, link bool, bitrate int, o
 	if link {
 		title = ""
 	}
-	sc := func() error {
+	sc := func(ctx context.Context) error {
 		if title == "" {
 			return ErrNoTitle
 		}
@@ -35,7 +35,7 @@ func (s *Sources) fetch(ctx context.Context, q string, link bool, bitrate int, o
 		m, err = out.convert(ctx, src, bitrate, v.Title, time.Duration(v.Duration*float64(time.Second)))
 		return err
 	}
-	err := s.Do(ctx, func(client *youtube.Client) error {
+	err := s.Do(ctx, loadTimeout, func(ctx context.Context, client *youtube.Client) error {
 		target := q
 		var err error
 		if !link {
@@ -55,7 +55,7 @@ func (s *Sources) fetch(ctx context.Context, q string, link bool, bitrate int, o
 		if !canFallback(ctx, err) {
 			return err
 		}
-		if scErr := sc(); scErr != nil {
+		if scErr := sc(ctx); scErr != nil {
 			return errors.Join(err, scErr)
 		}
 		return nil

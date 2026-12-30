@@ -1,9 +1,12 @@
 package music
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
@@ -36,23 +39,23 @@ func TestSharedPause(t *testing.T) {
 	}
 	s := NewSources(path)
 	var calls int
-	primary := func(c *youtube.Client) error {
+	primary := func(_ context.Context, c *youtube.Client) error {
 		calls++
 		if c.Authenticated() != (calls == 2) {
 			t.Fatalf("куки при вызове %d", calls)
 		}
 		return youtube.ErrLimited
 	}
-	miss := func() error { return youtube.ErrNotFound }
-	if err := s.Do(t.Context(), primary, func() error { return nil }); err != nil || s.pending {
+	miss := func(context.Context) error { return youtube.ErrNotFound }
+	if err := s.Do(t.Context(), time.Minute, primary, func(context.Context) error { return nil }); err != nil || s.pending {
 		t.Fatal(err)
 	}
 	for i := range 2 {
-		if err := s.Do(t.Context(), primary, miss); !youtube.IsLimited(err) || calls != i+1 {
+		if err := s.Do(t.Context(), time.Minute, primary, miss); !youtube.IsLimited(err) || calls != i+1 {
 			t.Fatal(i, err, calls)
 		}
 		s.until = time.Time{}
-		if err := s.Do(t.Context(), primary, miss); !youtube.IsLimited(err) {
+		if err := s.Do(t.Context(), time.Minute, primary, miss); !youtube.IsLimited(err) {
 			t.Fatal(err)
 		}
 	}
@@ -65,4 +68,39 @@ func TestPausedLink(t *testing.T) {
 	if !youtube.IsLimited(err) || s.pending {
 		t.Fatal(err)
 	}
+}
+
+func TestWaitOutsideTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSources("")
+		hold := func(d time.Duration) {
+			go s.Do(context.Background(), time.Hour, func(context.Context, *youtube.Client) error {
+				time.Sleep(d)
+				return nil
+			}, nil)
+			synctest.Wait()
+		}
+		run := func(ctx context.Context) error {
+			return s.Do(ctx, 20*time.Second, func(ctx context.Context, _ *youtube.Client) error {
+				time.Sleep(19 * time.Second)
+				return ctx.Err()
+			}, nil)
+		}
+		hold(time.Minute)
+		if err := run(t.Context()); err != nil {
+			t.Fatal("ожидание вошло в срок операции", err)
+		}
+		hold(waitTimeout + time.Second)
+		if err := run(t.Context()); !errors.Is(err, ErrBusy) {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Second)
+		hold(time.Minute)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := run(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+	})
 }

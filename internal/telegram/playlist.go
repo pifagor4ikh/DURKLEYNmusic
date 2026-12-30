@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	tg "github.com/go-telegram/bot"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
+
+const maxDelayed = 4
 
 type album struct {
 	progress             delivery
@@ -23,23 +27,47 @@ type album struct {
 // можно обслуживать обычные запросы, не занимая очередь источников.
 func (b *Bot) work(ctx context.Context) {
 	var current *album
+	var delayed []retry
 	defer func() {
 		if current != nil {
 			current.progress.clear()
 		}
+		for _, r := range delayed {
+			r.job.delivery.clear()
+		}
 	}()
+	run := func(j job) {
+		if r := b.process(ctx, j); r != nil {
+			delayed = append(delayed, *r)
+			slices.SortFunc(delayed, func(a, b retry) int { return a.at.Compare(b.at) })
+			return
+		}
+		release.End()
+	}
 	var next <-chan time.Time
 	for ctx.Err() == nil {
 		albums := b.albums
 		if current != nil {
 			albums = nil
 		}
+		// Ждущие повтора файлы лежат на диске, поэтому ограничиваем их число.
+		queue := b.queue
+		if len(delayed) == maxDelayed {
+			queue = nil
+		}
+		var wake <-chan time.Time
+		if len(delayed) > 0 {
+			wake = time.After(time.Until(delayed[0].at))
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case j := <-b.queue:
-			b.process(ctx, j)
-			release.End()
+		case j := <-queue:
+			run(j)
+		case <-wake:
+			j := delayed[0].job
+			delayed = slices.Delete(delayed, 0, 1)
+			run(j)
 		case j := <-albums:
 			current = b.openAlbum(ctx, j)
 			if current != nil {
@@ -69,20 +97,20 @@ func (a *album) interval() time.Duration {
 }
 
 func (b *Bot) openAlbum(parent context.Context, j job) *album {
-	ctx, cancel := context.WithTimeout(parent, time.Minute)
-	defer cancel()
 	a := &album{job: j}
-	err := b.sources.Do(ctx, func(c *youtube.Client) error {
+	err := b.sources.Do(parent, time.Minute, func(ctx context.Context, c *youtube.Client) error {
 		var err error
 		a.ids, err = b.playlist(ctx, c, j.list)
 		return err
-	}, func() error { return youtube.ErrLimited })
+	}, func(context.Context) error { return youtube.ErrLimited })
 	if parent.Err() != nil {
 		return nil
 	}
 	switch {
 	case youtube.IsLimited(err):
 		b.notice(parent, j, "YouTube ограничил запросы. Попробуйте отправить ссылку через минуту.")
+	case errors.Is(err, music.ErrBusy):
+		b.notice(parent, j, "Сейчас загружаются другие треки. Отправьте ссылку позже.")
 	case err != nil || len(a.ids) == 0:
 		b.notice(parent, j, "Не удалось открыть плейлист. Проверьте ссылку и доступ к нему.")
 	default:
@@ -95,7 +123,7 @@ func (b *Bot) openAlbum(parent context.Context, j job) *album {
 func (b *Bot) notice(parent context.Context, j job, message string) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	b.reply(ctx, j, message, nil)
+	b.reply(ctx, j, message)
 }
 
 func (a *album) step(parent context.Context, b *Bot) time.Duration {
@@ -107,15 +135,13 @@ func (a *album) step(parent context.Context, b *Bot) time.Duration {
 		a.skipped++
 		return a.interval()
 	}
-	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
-	defer cancel()
 	keep := false
 	defer func() {
 		if !keep {
 			a.progress.clear()
 		}
 	}()
-	err := b.send(ctx, j)
+	err := b.send(parent, j)
 	var limited *tg.TooManyRequestsError
 	switch {
 	case err == nil:

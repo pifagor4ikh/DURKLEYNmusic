@@ -48,7 +48,7 @@ func metadata(title, channel string) (string, string) {
 	return strings.TrimSpace(title), artist
 }
 
-func (b *Bot) send(ctx context.Context, j job) error {
+func (b *Bot) send(parent context.Context, j job) error {
 	path := filepath.Join(b.dir, j.id+".id")
 	d := j.delivery
 	if d == nil {
@@ -57,7 +57,7 @@ func (b *Bot) send(ctx context.Context, j job) error {
 		defer d.clear()
 	}
 	if d.dir != "" {
-		return b.saveUpload(ctx, j, audio{}, path)
+		return b.deliver(parent, j, path)
 	}
 	if d.cached == nil {
 		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
@@ -65,54 +65,71 @@ func (b *Bot) send(ctx context.Context, j job) error {
 		}
 	}
 	if d.cached != nil {
-		for d.next < len(d.cached) {
-			id := d.cached[d.next]
-			_, err := b.api.SendAudio(ctx, &tg.SendAudioParams{ChatID: j.chat, MessageThreadID: j.thread, Audio: &models.InputFileString{Data: id}})
-			if err == nil {
-				d.next++
-				continue
-			}
-			reason := strings.ToLower(err.Error())
-			if !errors.Is(err, tg.ErrorBadRequest) || !(strings.Contains(reason, "file identifier") || strings.Contains(reason, "file_id") || strings.Contains(reason, "file reference")) {
-				return err
-			}
-			// Не отправляем уже доставленные части повторно при сбое в середине.
-			os.Remove(path)
-			if d.next > 0 {
-				return err
-			}
-			d.cached = nil
-			break
-		}
-		if d.cached != nil {
-			return nil
+		if err := b.sendCached(parent, j, path); err != nil || d.cached != nil {
+			return err
 		}
 	}
 	if scID.MatchString(j.id) {
 		for _, v := range b.recent {
 			if v.URL != "" && soundID(v) == j.id {
-				return b.sendSoundCloud(ctx, j, v, path)
+				return b.sendSoundCloud(parent, j, v, path)
 			}
 		}
 		return errExpired
 	}
-	return b.sources.Do(ctx, func(c *youtube.Client) error {
+	var offered []result
+	err := b.sources.Do(parent, sendTimeout, func(ctx context.Context, c *youtube.Client) error {
 		a, err := b.source(ctx, c, j.id)
 		if err != nil {
 			return err
 		}
-		return b.saveUpload(ctx, j, a, path)
-	}, func() error {
+		return d.prepare(ctx, j, a)
+	}, func(ctx context.Context) error {
 		if j.list != "" {
 			return youtube.ErrLimited
 		}
-		return b.offer(ctx, j)
+		var err error
+		offered, err = b.offer(ctx, j)
+		return err
 	})
+	if err != nil {
+		return err
+	}
+	if offered != nil {
+		return b.buttons(parent, j, soundCloudMenu, offered)
+	}
+	return b.deliver(parent, j, path)
+}
+
+// sendCached сбрасывает cached, если Telegram больше не принимает file_id.
+func (b *Bot) sendCached(parent context.Context, j job, path string) error {
+	ctx, cancel := context.WithTimeout(parent, sendTimeout)
+	defer cancel()
+	d := j.delivery
+	for d.next < len(d.cached) {
+		id := d.cached[d.next]
+		_, err := b.api.SendAudio(ctx, &tg.SendAudioParams{ChatID: j.chat, MessageThreadID: j.thread, Audio: &models.InputFileString{Data: id}})
+		if err == nil {
+			d.next++
+			continue
+		}
+		reason := strings.ToLower(err.Error())
+		if !errors.Is(err, tg.ErrorBadRequest) || !(strings.Contains(reason, "file identifier") || strings.Contains(reason, "file_id") || strings.Contains(reason, "file reference")) {
+			return err
+		}
+		// Не отправляем уже доставленные части повторно при сбое в середине.
+		os.Remove(path)
+		if d.next > 0 {
+			return err
+		}
+		d.cached = nil
+	}
+	return nil
 }
 
 var errExpired = errors.New("устаревшая кнопка")
 
-func (b *Bot) sendSoundCloud(ctx context.Context, j job, v music.Candidate, path string) error {
+func (b *Bot) sendSoundCloud(parent context.Context, j job, v music.Candidate, path string) error {
 	if err := os.MkdirAll(".tmp", 0700); err != nil {
 		return err
 	}
@@ -122,28 +139,25 @@ func (b *Bot) sendSoundCloud(ctx context.Context, j job, v music.Candidate, path
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	var size int64
-	err = b.sources.Do(ctx, nil, func() error {
-		var downloadErr error
-		size, downloadErr = music.SoundCloudMP3(ctx, v, f, maxSourceSize)
-		return downloadErr
+	err = b.sources.Do(parent, sendTimeout, nil, func(ctx context.Context) error {
+		size, err := music.SoundCloudMP3(ctx, v, f, maxSourceSize)
+		if err != nil {
+			return err
+		}
+		title, artist := metadata(v.Title, v.Artist)
+		return j.delivery.prepare(ctx, j, audio{title, artist, int(v.Duration), size, f})
 	})
 	if err != nil {
 		return err
 	}
-	title, artist := metadata(v.Title, v.Artist)
-	return b.saveUpload(ctx, j, audio{title, artist, int(v.Duration), size, f}, path)
+	return b.deliver(parent, j, path)
 }
 
-func (b *Bot) saveUpload(ctx context.Context, j job, a audio, path string) error {
-	endpoint := b.endpoint + "/bot" + b.api.Token() + "/sendAudio"
-	var id string
-	var err error
-	if j.delivery.dir != "" || a.size > maxAudioSize {
-		id, err = sendParts(ctx, endpoint, j, a)
-	} else {
-		id, err = upload(ctx, endpoint, j, a)
-	}
+// deliver отправляет готовые файлы. Очередь источников в это время свободна.
+func (b *Bot) deliver(parent context.Context, j job, path string) error {
+	ctx, cancel := context.WithTimeout(parent, sendTimeout)
+	defer cancel()
+	id, err := sendParts(ctx, b.endpoint+"/bot"+b.api.Token()+"/sendAudio", j)
 	if err != nil {
 		return err
 	}

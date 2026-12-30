@@ -199,9 +199,7 @@ func (b *Bot) play(ctx context.Context, id snowflake.ID, g *guild, r *request) s
 	if ch, ok := b.client.Caches.GuildAudioChannel(channel); ok && ch.Bitrate() > 0 {
 		bitrate = ch.Bitrate()
 	}
-	load, stop := context.WithTimeout(ctx, 3*time.Minute)
-	defer stop()
-	track, err := b.library.Track(load, r.query, bitrate)
+	track, err := b.library.Track(ctx, r.query, bitrate)
 	if ctx.Err() != nil || !b.listeners(id, channel) {
 		if track != nil {
 			track.Close()
@@ -211,8 +209,7 @@ func (b *Bot) play(ctx context.Context, id snowflake.ID, g *guild, r *request) s
 	if err != nil {
 		return explain(err)
 	}
-	conn, err := b.join(load, id, channel)
-	stop()
+	conn, err := b.join(ctx, id, channel)
 	if err != nil {
 		track.Close()
 		if ctx.Err() != nil {
