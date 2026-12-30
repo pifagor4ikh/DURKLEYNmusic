@@ -17,6 +17,10 @@ Go: бот будет работать на сервере, поэтому гл�
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) — запасной вариант, если основной способ сломается;
 - [FFmpeg](https://ffmpeg.org) — обработка звука.
 
+## Похожие проекты
+
+Большинство музыкальных ботов для Discord работает через [Lavalink](https://github.com/lavalink-devs/Lavalink) — отдельный сервер на Java. Нам хватит одной программы, а удачные решения берём из его библиотек [youtube-source](https://github.com/lavalink-devs/youtube-source) и [lavaplayer](https://github.com/lavalink-devs/lavaplayer). Подробнее — в [плане](ROADMAP.md#что-смотрели-у-других).
+
 ## Лицензия
 
 [MIT](LICENSE)
