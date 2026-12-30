@@ -51,9 +51,8 @@ jobs:
       - name: Установить инструменты для тестов и упаковки
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg yt-dlp zip
+          sudo apt-get install -y --no-install-recommends ffmpeg zip
           ffmpeg -version
-          yt-dlp --version
 
       - name: Запустить тесты
         run: |

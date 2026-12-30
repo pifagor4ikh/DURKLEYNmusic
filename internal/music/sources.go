@@ -23,8 +23,16 @@ func (s *Sources) fetch(ctx context.Context, q string, link bool, bitrate int, o
 		if title == "" {
 			return ErrNoTitle
 		}
-		var err error
-		m, err = external(ctx, "scsearch5:"+title, true, bitrate, out)
+		v, err := SearchSoundCloud(ctx, title)
+		if err != nil {
+			return err
+		}
+		src, err := v.open(ctx)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		m, err = out.convert(ctx, src, bitrate, v.Title, time.Duration(v.Duration*float64(time.Second)))
 		return err
 	}
 	err := s.Do(ctx, func(client *youtube.Client) error {
@@ -35,39 +43,17 @@ func (s *Sources) fetch(ctx context.Context, q string, link bool, bitrate int, o
 			target, err = result.Link, searchErr
 		}
 		if err == nil {
-			var t *youtube.Track
-			t, err = client.Track(ctx, target, bitrate)
-			if err == nil {
+			t, trackErr := client.Track(ctx, target, bitrate)
+			err = trackErr
+			if t != nil {
 				if link {
 					title = t.Title
 				}
-				if err = out.reset(); err != nil {
-					return err
-				}
-				if _, err = io.Copy(out, t.Open(ctx)); err == nil {
-					m, err = out.check(ctx, t.Title, t.Duration)
-				}
+				m, err = out.youtube(ctx, t, bitrate, trackErr, !client.Authenticated())
 			}
 		}
-		if err == nil || youtube.IsLimited(err) || errors.Is(err, youtube.ErrLive) || errors.Is(err, errSize) || ctx.Err() != nil {
+		if !canFallback(ctx, err) {
 			return err
-		}
-		if !client.Authenticated() {
-			if target == "" {
-				target = "ytsearch1:" + q
-			}
-			var fallbackErr error
-			m, fallbackErr = external(ctx, target, false, bitrate, out)
-			if fallbackErr == nil {
-				return nil
-			}
-			if link && m.Title != "" {
-				title = m.Title
-			}
-			err = errors.Join(err, fallbackErr)
-			if youtube.IsLimited(err) || ctx.Err() != nil {
-				return err
-			}
 		}
 		if scErr := sc(); scErr != nil {
 			return errors.Join(err, scErr)
@@ -75,6 +61,32 @@ func (s *Sources) fetch(ctx context.Context, q string, link bool, bitrate int, o
 		return nil
 	}, sc)
 	return m, err
+}
+
+func (f *boundedFile) youtube(ctx context.Context, t *youtube.Track, bitrate int, err error, allowM4A bool) (metadata, error) {
+	if err == nil {
+		if err = f.reset(); err != nil {
+			return metadata{}, err
+		}
+		if _, err = io.Copy(f, t.Open(ctx)); err == nil {
+			var m metadata
+			m, err = f.check(ctx, t.Title, t.Duration)
+			if err == nil {
+				return m, nil
+			}
+		}
+	}
+	if !allowM4A || !canFallback(ctx, err) {
+		return metadata{}, err
+	}
+	if altErr := t.UseM4A(ctx); altErr != nil {
+		return metadata{}, errors.Join(err, altErr)
+	}
+	return f.convert(ctx, t.Open(ctx), bitrate, t.Title, t.Duration)
+}
+
+func canFallback(ctx context.Context, err error) bool {
+	return err != nil && !youtube.IsLimited(err) && !errors.Is(err, youtube.ErrLive) && !errors.Is(err, errSize) && ctx.Err() == nil
 }
 
 func (f *boundedFile) reset() error {
