@@ -17,8 +17,7 @@ type M4A struct {
 
 // M4A использует ту же сессию и чтение по частям, что и голосовой бот.
 func (c *Client) M4A(ctx context.Context, id string) (*M4A, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	defer c.use()()
 	v, err := c.yt.GetVideoContext(ctx, id)
 	if err != nil {
 		return nil, wrap(err)
