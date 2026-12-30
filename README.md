@@ -18,6 +18,39 @@
 
 Для запасной дорожки YouTube, SoundCloud и разделения больших записей добавьте в `PATH` команду `ffmpeg` с поддержкой `libopus` и `libmp3lame`.
 
+## Автообновление Docker
+
+Схема выпуска версий основана на [Camarades](https://github.com/endercodezz/camarades) автора endercodezz. Для новой установки нужны Linux с systemd, Docker Engine с Compose v2 и опубликованный [релиз](https://github.com/pifagor4ikh/DURKLEYNmusic/releases). Установщик запускается на хосте. Контейнеру бота доступ к Docker не нужен.
+
+После первого релиза выполните из каталога с заполненным `.env` на Debian или Ubuntu (amd64 либо arm64).
+
+```sh
+mkdir -p .tmp
+url=https://github.com/pifagor4ikh/DURKLEYNmusic/releases/latest/download
+curl -fL "$url/durkleyn-linux-$(dpkg --print-architecture)" -o .tmp/durkleyn &&
+  sudo install -m 755 .tmp/durkleyn /usr/local/bin/durkleyn
+sudo install -d -m 700 /opt/durkleynmusic
+sudo install -m 600 .env /opt/durkleynmusic/.env
+sudo durkleyn install
+```
+
+Установщик запускает бота и включает `durkleyn-update.timer`. Раз в сутки по местному времени сервер читает `tag_name` из [GitHub Releases](https://api.github.com/repos/pifagor4ikh/DURKLEYNmusic/releases/latest). Если есть новая стабильная версия, он загружает образ из GHCR и ждёт освобождения очередей Discord и Telegram до 20 минут. Если бот занят дольше или остановлен вручную, обновление пропускается.
+
+При сбое запуска в течение 100 секунд установщик пытается вернуть предыдущий образ. После отката таймер пропускает проблемную версию. Для повторной попытки вручную выполните `sudo durkleyn update`. Сохраняйте предыдущий образ на диске для отката.
+
+| Команда | Действие |
+| --- | --- |
+| `sudo durkleyn version` | Сравнить установленную версию с релизом |
+| `sudo durkleyn update` | Обновить свободного бота |
+| `sudo durkleyn rollback` | Вернуть предыдущий локальный образ |
+| `sudo durkleyn stop` и `sudo durkleyn start` | Остановить и запустить бота, применить изменения в `.env` |
+| `sudo journalctl -u durkleyn-update.service` | Посмотреть журнал |
+| `sudo systemctl disable --now durkleyn-update.timer` | Отключить автоматическую проверку |
+
+При обновлении меняется только контейнер бота. Файл `.env`, тома `cache` и `data` сохраняются. Версии хранятся в `/opt/durkleynmusic/release.json`. Дополнительные параметры Compose задавайте в `/opt/durkleynmusic/compose.override.yaml`.
+
+Если бот уже работает из исходников, остановите прежний экземпляр перед установкой. Для сохранения томов укажите прежнее имя проекта Compose в поле `name` файла `compose.override.yaml` до первого запуска. Не запускайте две копии с одними токенами.
+
 ## Автозапуск через Docker Compose
 
 На сервере с Linux установите Docker Engine с Compose и заполните `.env` по таблице выше. Go и FFmpeg на сервере устанавливать отдельно не нужно.
@@ -41,7 +74,7 @@ docker compose logs --tail=50 bot
 
 | Где | Команда | Действие |
 | --- | --- | --- |
-| Обе платформы | `/about` | Показать авторов, репозиторий и лицензию |
+| Обе платформы | `/about` | Показать версию, авторов, репозиторий и лицензию |
 | Обе платформы | `/status` | Показать администратору время работы, память и статистику Go |
 | Discord | `/play` | Включить трек по названию или ссылке на YouTube либо добавить его в очередь |
 | Discord | `/queue` | Показать текущий трек и очередь сервера |
@@ -91,5 +124,7 @@ docker compose logs --tail=50 bot
 [GitHub Actions](.github/workflows/ci.yml) проверяет изменения в PR к `main` и при обновлении `main`. Тесты проходят на Linux без CGO и отдельно с детектором гонок. Для тестов аудио используются локальные записи тишины. Токены ботов не нужны.
 
 После успешной сборки `main` или ручного запуска скачайте артефакт со страницы запуска в Actions. Внутри лежат архивы для Linux (amd64 и arm64) и Windows (amd64). Они хранятся 14 дней. Для запуска готовой сборки Go не нужен.
+
+Для релиза обновите [VERSION](internal/release/VERSION) через PR и поставьте тег `vX.Y.Z` на соответствующий коммит в `main`. После тестов Actions сверит тег с версией, опубликует образ для amd64 и arm64 в GHCR и создаст GitHub Release с установщиками. При первой публикации откройте публичный доступ к пакету `durkleynmusic` в GHCR. Используйте новый тег для каждого релиза.
 
 Код бота распространяется по [лицензии MIT](LICENSE). Версии модулей указаны в [go.mod](go.mod), тексты лицензий и уведомления — в [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt). При распространении сборки приложите оба файла с лицензиями. FFmpeg устанавливается отдельно.

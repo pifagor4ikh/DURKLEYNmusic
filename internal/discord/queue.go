@@ -14,6 +14,7 @@ import (
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/commands"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/music"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/player"
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 	"github.com/pifagor4ikh/DURKLEYNmusic/internal/youtube"
 )
 
@@ -133,6 +134,9 @@ func (b *Bot) command(id, channel snowflake.ID, cmd, query string) (string, <-ch
 		return explain(err), nil
 	}
 	if g == nil {
+		if !release.Begin() {
+			return release.Updating, nil
+		}
 		g = &guild{channel: channel}
 		b.guilds[id] = g
 		b.workers.Add(1)
@@ -153,6 +157,7 @@ func (b *Bot) command(id, channel snowflake.ID, cmd, query string) (string, <-ch
 
 func (b *Bot) run(id snowflake.ID, g *guild) {
 	defer b.workers.Done()
+	defer release.End()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for {

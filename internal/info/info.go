@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strconv"
 	"time"
+
+	"github.com/pifagor4ikh/DURKLEYNmusic/internal/release"
 )
 
 const Denied = "Команда доступна только администратору бота."
@@ -36,12 +38,13 @@ func (a Admin) Status(user uint64) string {
 	if bytes := resident(); bytes > 0 {
 		ram = mib(bytes)
 	}
-	return fmt.Sprintf(`Время работы — %s
+	return fmt.Sprintf(`Версия — v%s
+Время работы — %s
 ОЗУ процесса — %s
 Куча Go — %s
 Горутин — %d
 Сборок мусора — %d
-%s · %s/%s`, time.Since(started).Truncate(time.Second), ram, mib(m.HeapAlloc),
+%s · %s/%s`, release.Version, time.Since(started).Truncate(time.Second), ram, mib(m.HeapAlloc),
 		runtime.NumGoroutine(), m.NumGC, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 }
 
