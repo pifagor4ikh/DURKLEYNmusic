@@ -23,6 +23,7 @@ const (
 	Stop   = "stop"
 	Queue  = "queue"
 	Search = "search"
+	Album  = "album"
 	Start  = "start"
 	Help   = "help"
 	About  = "about"
@@ -43,6 +44,7 @@ var catalog = []Command{
 	{Name: Stop, Description: "Остановить музыку и выйти из канала", platforms: Discord},
 	{Name: Queue, Description: "Показать очередь сервера", platforms: Discord},
 	{Name: Search, Description: "Название трека или ссылка на плейлист YouTube", platforms: Telegram},
+	{Name: Album, Description: "Найти альбом по названию и получить треки отдельными файлами", platforms: Telegram},
 	{Name: Start, Description: "Начать работу", platforms: Telegram},
 	{Name: Help, Description: "Показать команды", platforms: both},
 	{Name: About, Description: "Репозиторий и авторы бота", platforms: both, Links: true, reply: about},

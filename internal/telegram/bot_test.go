@@ -117,7 +117,7 @@ func TestSelectionAndResend(t *testing.T) {
 	default:
 		t.Fatal("нет клавиатуры")
 	}
-	if len(keyboard.InlineKeyboard) != 2 {
+	if len(keyboard.InlineKeyboard) != 3 || keyboard.InlineKeyboard[2][0].CallbackData != "findAlbum" {
 		t.Fatal(keyboard)
 	}
 	m.ReplyMarkup = &keyboard
@@ -126,6 +126,20 @@ func TestSelectionAndResend(t *testing.T) {
 	if len(b.queue) != 0 {
 		t.Fatal("принят посторонний трек")
 	}
+	m.ID = 6
+	m.Text = "Выберите трек\nпесня"
+	q.Data = keyboard.InlineKeyboard[2][0].CallbackData
+	b.handle(ctx, api, &models.Update{CallbackQuery: q})
+	if len(b.queue) != 1 {
+		t.Fatal("нет поиска альбома")
+	}
+	if j := <-b.queue; !j.findAlbum || j.query != "песня" {
+		t.Fatal(j)
+	}
+	if len(deleted) != 1 || <-deleted != "6" {
+		t.Fatal("не удалено меню поиска")
+	}
+	m.ID = 5
 	q.Data = keyboard.InlineKeyboard[0][0].CallbackData
 	b.queue <- job{}
 	b.queue <- job{}
