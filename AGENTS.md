@@ -20,6 +20,12 @@ The bot runs on a server, so low memory use is the top priority: stream audio in
 - Do not describe planned features as working.
 - Pull request description: one to three sentences on what changed and why. Mention what was not tested if it matters.
 
+## Temporary files
+
+- Put all temporary files in `.tmp/` at the project root: test builds, downloads, logs, cloned repositories. Create it if missing.
+- Do not use the system temp folder or leave such files anywhere else in the project.
+- Never commit `.tmp/`.
+
 ## Git
 
 - Work in a branch and merge into `main` through a pull request. Never force push.
